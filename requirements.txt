@@ -1,0 +1,7 @@
+# Runtime dependencies
+PySide6>=6.10,<7         # Qt GUI (6.10+ supports Python 3.11-3.14). Tested: 6.10.1, 6.12.0
+chess>=1.11,<2           # python-chess: rules, FEN/PGN, UCI engine driver
+
+# NOTE: Stockfish is a native binary, not a pip package.
+# Download it from https://stockfishchess.org/download/ and place the .exe
+# in assets/engine/ (see README.md).

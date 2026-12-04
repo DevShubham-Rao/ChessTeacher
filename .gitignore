@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec.bak
+# Engine binaries are downloaded per machine
+assets/engine/*
+!assets/engine/README.md
+assets/app.ico
+assets/app.png
