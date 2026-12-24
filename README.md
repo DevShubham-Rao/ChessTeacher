@@ -1,145 +1,114 @@
 # Chess Training Studio
 
-Local sparring and training app: play a strength-limited Stockfish bot inside a
-PySide6 desktop app, with tiered move coaching, complexity/pacing cues, and
-performance analytics. No screen capture, no external sites.
+A Windows desktop app for getting better at chess. Play a Stockfish bot set to your level, see why moves are good or bad as you go, and get a full report when the game ends.
 
-## Quick start (packaged app)
+![A practice game with the coach panel open](docs/images/coach.png)
 
-Double-click `dist\ChessTrainingStudio.exe` (Stockfish is bundled). The first
-launch takes a few seconds while the single-file app unpacks itself.
+## When to use it
 
-1. **Setup screen:** pick bot Elo, your target accuracy / Elo, colour, time
-   control and (optionally) an opening preset, a meme opening, or your own FEN/PGN. Click **Start Session**.
-2. **Play:** drag or click pieces. The **Coach** tab shows tiered candidate moves
-   (hover one to see its arrow); the complexity badge and pacing cue sit above it.
-   Your game-review **Accuracy %** is shown next to your name (the bot's next to
-   its name). Stockfish keeps analysing the position on the board — the depth
-   climbs and "searching deeper…" shows while it does — and candidates and grades
-   update as it finds better moves.
-3. **Stats tab:** live accuracy vs target, estimated performance rating, ACPL,
-   time-management score, move-quality bars and the per-phase breakdown.
-4. **When the game ends** (mate, resign, flag, draw) the **Game report** opens.
-   Export it as JSON, save the PGN, or open **Session history** (Ctrl+H) to
-   export every game as CSV / JSON / PGN.
+**This is a practice tool. Use it when nobody on the other side is being misled.**
 
-## Screen practice
+| ✅ Use it for | ❌ Never use it for |
+| --- | --- |
+| Games against the built-in bot | Online games against other people, rated or casual |
+| Drilling openings and endgames | Tournaments, leagues or club games |
+| Going over your finished games | Any opponent who hasn't agreed to it |
+| Lessons where student and coach both know it's on | Bot games or puzzles where the site bans outside help |
 
-Enable **Screen practice with live engine overlay** in the setup screen to use the supplied `Chess_*60.png` piece sprites to read a board on the primary display. Start Screen Practice, drag a square over the board, and keep the app running while you play. A topmost overlay shows the detected FEN and the current Stockfish best move; use the overlay button or the Screen Practice page toggle to hide or show it. Choose the side you are playing as before starting so the scan orientation and move evaluation are correct. The detector works best on boards using the included piece art; review the detected position and orientation before relying on a suggestion.
-## Layout
+Getting engine moves during a real game is cheating. It breaks the rules of chess sites and tournaments, it can get your account banned, and it's unfair to the person you're playing.
 
-```
-chess_trainer/
-├── main.py                 # entry point
-├── core/                   # Qt-free domain layer
-│   ├── paths.py            # app/asset/user-data paths, Stockfish discovery
-│   ├── settings.py         # SessionConfig model + JSON SettingsStore
-│   ├── positions.py        # FEN/PGN start-position parsing & validation
-│   ├── session.py          # SessionLaunch (resolved config for one game)
-│   ├── game.py             # GameState: move records, undo, results, PGN export
-│   ├── clock.py            # ChessClock (increments, takeback, flags) + MoveTiming
-│   ├── history.py          # session history (JSON Lines) + CSV/JSON/PGN export
-│   └── logging_setup.py
-├── engine/                 # Stockfish integration
-│   ├── probe.py            # UCI handshake for the "Test" button
-│   ├── threads.py          # BotThread + AnalysisThread (QThread, latest-job-wins)
-│   ├── strength.py         # bot Elo -> UCI_Elo, or weak-mode sampling below 1320
-│   └── types.py            # Line / AnalysisResult, position keys
-├── analytics/
-│   ├── winprob.py          # centipawns -> win % (Lichess model)
-│   ├── accuracy.py         # win% loss <-> per-move accuracy, target inversion
-│   ├── classify.py         # move grades (Brilliant..Blunder) + candidate tiers
-│   ├── explain.py          # one-line move explanations (board heuristics)
-│   ├── complexity.py       # Low/Medium/High from viable moves, spread, tension
-│   ├── pacing.py           # time budgets, live cues, pacing verdicts, efficiency
-│   └── report.py           # game report: phases, accuracy vs target, Elo estimate
-├── ui/
-│   ├── theme.py            # colour tokens + QSS
-│   ├── workers.py          # QThreadPool helper for blocking calls
-│   ├── main_window.py      # menu, status bar, Setup -> Game stack
-│   ├── setup_screen.py     # pre-game configuration
-│   ├── game_screen.py      # board + eval bar + player bars + move list + actions
-│   ├── session_controller.py  # bot + analyzer threads, backfill, move grading
-│   ├── coach_panel.py      # candidate tiers + last-move verdict
-│   ├── pacing_panel.py     # complexity badge, live cue + think bar, pacing verdict
-│   ├── dashboard_panel.py  # live "Stats" tab
-│   ├── eval_bar.py
-│   ├── move_list.py        # SAN move table, click to review
-│   ├── board/              # BoardWidget (click/drag, promotion, arrows) + PieceRenderer
-│   ├── dialogs/            # Load FEN/PGN, game report, session history
-│   └── widgets/            # Card, LabeledSlider, SegmentedControl, set_status
-├── assets/
-│   ├── engine/             # put stockfish.exe here
-│   └── pieces/             # optional custom piece SVGs (wK.svg, bQ.svg, ...)
-├── packaging/              # PyInstaller spec + icon generator
-├── build.ps1               # tests + build dist\ChessTrainingStudio.exe
-└── tests/
-```
+**Not sure? Finish the game first, then analyze it here.**
 
-## Setup (PowerShell)
+## What it does
 
-```powershell
-cd chess_trainer
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements-dev.txt
-```
+- **Bot at your level:** 600 to 2600 Elo, with your choice of color and time control.
+- **Live coach:** compares up to four moves on your turn, from Best to Inaccuracy, with a short reason for each.
+- **Pacing cues:** tells you when a move is routine and when to slow down and think.
+- **Stats and game report:** accuracy, estimated rating, move quality, time use, and a breakdown by opening, middlegame and endgame.
+- **Practice positions:** common openings, joke openings like the Bongcloud, endgame drills, or your own FEN or PGN.
+- **History:** saves your sessions and exports them as CSV, JSON or PGN.
 
-If activation is blocked: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+![Stats tab during a game](docs/images/stats.png)
 
-Then download Stockfish (see `assets/engine/README.md`).
+## Install
 
-## Run
+There is no ready-made download yet, so you run it from source. You need Windows, [Git](https://git-scm.com/downloads) and [Python 3.11 to 3.14](https://www.python.org/downloads/). If you have another version, change `-3.14` below to match.
 
-```powershell
-python main.py
-pytest
-```
+1. In PowerShell, get the code and install what it needs:
 
-Engine tests use `tests/fake_uci_engine.py`, so the suite runs without Stockfish.
-`tests/test_real_stockfish.py` runs automatically once a Stockfish binary is found.
+   ```powershell
+   git clone https://github.com/DevShubham-Rao/ChessTeacher.git
+   cd ChessTeacher
+   py -3.14 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-## Build the .exe
+2. Download [Stockfish for Windows](https://stockfishchess.org/download/), unzip it, and put the `.exe` in `assets\engine\`. [More help here](assets/engine/README.md).
 
-```powershell
-.build.ps1
-```
+3. Start the app:
 
-Runs the tests, renders the icon, and writes `dist\ChessTrainingStudio.exe`
-(about 150 MB, mostly Stockfish and Qt) plus `dist\Stockfish-COPYING.txt`.
-Stockfish is GPLv3: if you share the exe, include that licence file and a
-link to the Stockfish source (https://github.com/official-stockfish/Stockfish).
+   ```powershell
+   .\.venv\Scripts\python.exe main.py
+   ```
+
+## Play your first game
+
+1. Pick the bot's strength, your target accuracy, your color and a time control.
+2. Click **Start Session**.
+3. Drag or click pieces to move. Hover over a move in the **Coach** tab to see its arrow.
+4. Open the **Stats** tab to see how you're doing.
+5. When the game ends, the report opens. Press `Ctrl+H` to see past sessions.
+
+![Setup screen](docs/images/setup.png)
+
+## Screen Practice
+
+Screen Practice reads a chessboard on your main display and draws move suggestions over it.
+
+> **Only use this on boards where no other person is playing:** your own analysis board, a finished game you're replaying, or a bot game where outside help is allowed. Never turn it on in a live game against someone.
+
+<img src="docs/images/overlay-preview.png" alt="Example board with colored arrows for different move grades" width="216">
+
+1. Tick **Screen practice with live engine overlay** on the setup screen and choose your color.
+2. Click **Start Screen Practice** and drag a square around the board.
+3. Start from the opening position if you can. The app uses it to learn what that board's pieces look like.
+4. Check that the position it shows matches the real board before trusting a suggestion.
 
 ## About the numbers
 
-* **Accuracy** uses the public Lichess formula on win-percentage loss per move;
-  game accuracy is the mean of the arithmetic and harmonic means.
-* **Continuous analysis:** after the quick first look (depth ~16), the live
-  position keeps deepening (up to depth 34 / 90 s). Earlier moves are re-graded
-  whenever a deeper analysis of their position arrives.
-* **Game review:** when the game ends, every position is re-analysed more deeply
-  and every move re-graded, so the final accuracy matches what a full game
-  analysis would show. Progress appears in the report and the Stats tab.
-* **Performance rating** is an *estimate*: a heuristic accuracy-to-rating curve,
-  blended 75/25 with your result against the bot once the game ends. It is
-  not an official rating. Confidence is low under 10 graded moves.
-* **Time management** averages the per-move pacing scores (rushing critical
-  positions or overthinking routine ones lowers it).
-* **Phases:** endgame once most pieces are traded; opening for the first ~10
-  moves while development is unfinished; middlegame otherwise.
+- **Accuracy** uses the public Lichess formula. It can change as Stockfish looks deeper, and settles after the end-of-game review.
+- **Performance rating** is only an estimate, not an official rating. It's least reliable when you've played under 10 moves.
 
-History lives in `%APPDATA%\ChessTrainingStudio\history.jsonl`. Finished games
-are saved automatically; unfinished games are kept if you played at least 5 moves.
+## Privacy
 
-### Troubleshooting: app hangs or crashes at startup
+Games and settings are saved on your computer in `%APPDATA%\ChessTrainingStudio`. Stockfish also runs on your computer, and there is no account to make. Finished games are saved automatically, and unfinished ones are kept after 5 moves.
 
-If `QApplication()` freezes or the process dies with code `-1073740791`
-(0xC0000409), the venv path is probably too long. Qt's plugin DLLs
-(`.venv\Lib\site-packages\PySide6\plugins\...`) must stay under Windows'
-260-character `MAX_PATH`. Keep the project in a short folder such as
-`C:\dev\chess_trainer`, or enable long paths (admin, then reboot):
-`New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force`
+## If it won't start
 
-Settings persist to `%APPDATA%\ChessTrainingStudio\settings.json`; logs go to
-`%APPDATA%\ChessTrainingStudio\logs\app.log`.
+- **It freezes or closes right away:** the folder path may be too long for Windows. Move the project somewhere short, like `C:\dev\ChessTeacher`, then create `.venv` again.
+- **It can't find Stockfish:** click **Auto-detect** or **Browse** on the setup screen, then **Test**.
+- **Something else:** look in `%APPDATA%\ChessTrainingStudio\logs`.
+
+## For developers
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
+.\build.ps1 -Python .\.venv\Scripts\python.exe
+```
+
+The last command runs the tests and builds `dist\ChessTrainingStudio.exe`. It needs Stockfish in `assets\engine\stockfish.exe` and its license in `assets\engine\Stockfish-COPYING.txt`.
+
+| Folder | What's in it |
+| --- | --- |
+| `core/` | Game rules, clock, settings and history |
+| `engine/` | Talking to Stockfish |
+| `analytics/` | Accuracy, move grades, pacing and reports |
+| `ui/` | The PySide6 windows and panels |
+| `tests/` | Test suite. Put Stockfish in `assets\engine\` first, because one test needs it |
+
+## Credits
+
+- [Stockfish](https://github.com/official-stockfish/Stockfish), the chess engine (GPLv3). If you share a build that includes it, include its license and a link to its source.
+- [python-chess](https://github.com/niklasf/python-chess) for chess rules and [PySide6](https://doc.qt.io/qtforpython-6/) for the interface.
+- Chess piece images by Colin M.L. Burnett, from [Wikimedia Commons](https://commons.wikimedia.org/wiki/Category:SVG_chess_pieces).
