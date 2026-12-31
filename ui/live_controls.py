@@ -35,6 +35,11 @@ def _chip(text: str, color: str, tip: str) -> QPushButton:
     return chip
 
 
+class _Picker(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()                # scrolling the page must not change the style or opening
+
+
 class LiveControls(QWidget):
     changed = Signal(dict)            # {OverlaySettings field: new value}
     reset_requested = Signal()
@@ -95,7 +100,7 @@ class LiveControls(QWidget):
         self.set_state(OverlaySettings(), chess.WHITE)
 
     def _add_picker(self, grid: QGridLayout, name: str, title: str, items) -> None:
-        label, combo = QLabel(title), QComboBox()
+        label, combo = QLabel(title), _Picker()
         combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)      # long names must not widen the panel
         combo.setAccessibleName(title)
         for text, key in items:

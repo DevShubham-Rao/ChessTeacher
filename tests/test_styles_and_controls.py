@@ -231,3 +231,14 @@ def test_even_trades_and_unfinished_lines_are_not_wins_or_sacrifices():
 
 def test_page_fits_a_small_window(page):
     assert page(chess.Board()).minimumSizeHint().height() < 640
+
+
+def test_scrolling_over_a_picker_does_not_change_it(page):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    combo = page(chess.Board()).controls.combos["style"]
+    wheel = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, -120), Qt.NoButton,
+                        Qt.NoModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(combo, wheel)
+    assert combo.currentData() == BALANCED
