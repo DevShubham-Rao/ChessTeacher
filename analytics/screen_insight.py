@@ -71,7 +71,7 @@ class Insight:
         if self.source == "opening":
             return f"Your opening: {self.source_name}"
         if self.source == "style":
-            return f"{self.source_name} move (your {self.target_accuracy:.0f}%)"
+            return f"{self.source_name} move"
         return f"Recommended for your {self.target_accuracy:.0f}%"
 
     @property

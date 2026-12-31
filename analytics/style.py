@@ -21,6 +21,7 @@ from engine.types import Line
 
 BALANCED = "balanced"
 LOSS_WEIGHT = 0.35                  # style points one lost win% costs
+EVEN_CAPTURE = 0.3                  # "grab" value of a capture that wins nothing
 ENDGAME_MATERIAL = 26               # total piece value (no pawns/kings) at which the endgame starts
 
 
@@ -61,7 +62,7 @@ STYLES: tuple[Style, ...] = (
 _BY_KEY = {s.key: s for s in STYLES}
 
 # What to say when a measure is the reason a move was picked (for + weights / for - weights).
-_WORDS = {"grab": "goes for material", "king_attack": "adds pressure on the king", "check": "gives check",
+_WORDS = {"grab": "wins material", "king_attack": "adds pressure on the king", "check": "gives check",
           "threat": "makes a threat", "storm": "pushes pawns at the king", "sacrifice": "gives material for activity",
           "tension": "keeps things sharp", "develop": "develops a piece", "mobility": "makes your pieces more active",
           "safety": "makes your king safer", "trade": "trades pieces", "center": "takes the center",
@@ -169,7 +170,7 @@ def features(fen: str, line: Line) -> dict[str, float]:
 
     if captured:                       # a line too short to show the recapture falls back to a quick estimate
         won = swing if len(pv) >= 3 else material_net_after(board, move)
-        f["grab"] = max(0.3, _clamp(won, 0, 5) ** 0.5)
+        f["grab"] = max(EVEN_CAPTURE, _clamp(won, 0, 5) ** 0.5)
     else:                              # won later in the line: less tempting than taking now
         f["grab"] = 0.5 * _clamp(swing, 0, 5) ** 0.5
     f["sacrifice"] = _clamp(-swing, 0, 3) if len(pv) >= 5 else 0.0
@@ -232,7 +233,7 @@ def pick(board: chess.Board, style: Style, candidates: list[tuple[Line, float]],
 
 def _reason(style: Style, points: dict[str, float], found: dict[str, float]) -> str:
     words = [_WORDS[name] for name, p in sorted(points.items(), key=lambda kv: -kv[1])
-             if p >= 0.4 and style.weights[name] > 0]
+             if p >= 0.4 and style.weights[name] > 0 and (name != "grab" or found[name] > EVEN_CAPTURE)]
     words += [text for name, text in _NEGATIVE_WORDS.items()
               if style.weights.get(name, 0) < 0 and (points[name] >= 0.4 or name == "loose" and not found[name])]
     return ", ".join(words[:2])

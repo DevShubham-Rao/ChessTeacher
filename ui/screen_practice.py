@@ -865,6 +865,8 @@ class ScreenPracticePage(QWidget):
         scanned = self._board_from_scan(matrix)
         note = "Position scanned"
         if self.board is None:
+            if self.moves_seen and scanned.board_fen() == START_BOARD_FEN:
+                self._new_game()              # don't mix the last game's grades and clock in
             self._resync(scanned)
             note = "Position scanned" if scanned.board_fen() == START_BOARD_FEN else "Position re-synced"
         elif self.board.board_fen() != scanned.board_fen():

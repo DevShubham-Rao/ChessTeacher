@@ -242,3 +242,19 @@ def test_scrolling_over_a_picker_does_not_change_it(page):
                         Qt.NoModifier, Qt.NoScrollPhase, False)
     QApplication.sendEvent(combo, wheel)
     assert combo.currentData() == BALANCED
+
+
+def test_reset_at_a_new_game_starts_fresh(page):
+    p = page(chess.Board())
+    p.moves_seen = [(40, CHOICE.copy(), next(iter(CHOICE.legal_moves)))]
+    p.judgements = {40: "old game"}
+    p.reset_board()
+    assert wait_until(lambda: p.board is not None)
+    p.timer.stop()
+    assert p.judgements == {} and p.moves_seen == [] and p.board.fullmove_number == 1
+
+
+def test_even_trade_is_not_called_winning_material():
+    board = chess.Board("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2")
+    even = build_insight(board, _result(board, [("e4d5 d8d5 b1c3 d5a5 d2d4", 30)]), 80, "greedy_attacker")
+    assert "material" not in even.source_why
