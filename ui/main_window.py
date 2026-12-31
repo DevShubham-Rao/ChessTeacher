@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
@@ -17,7 +18,7 @@ from core.history import HistoryStore
 from core.paths import APP_DISPLAY_NAME, APP_VERSION
 from core.positions import PositionError, load_start_board
 from core.session import SessionLaunch
-from core.settings import SessionConfig, SettingsStore
+from core.settings import OverlaySettings, SessionConfig, SettingsStore
 from ui.dialogs.history_dialog import HistoryDialog
 from ui.dialogs.report_dialog import ReportDialog
 from ui.game_screen import GameScreen
@@ -127,6 +128,7 @@ class MainWindow(QMainWindow):
                                                   overlay=config.overlay,
                                                   time_control=config.time_control)
             self.screen_page.back_requested.connect(self.show_setup)
+            self.screen_page.settings_changed.connect(self._on_overlay_changed)
             self.stack.addWidget(self.screen_page)
             self.stack.setCurrentWidget(self.screen_page)
             self.statusBar().showMessage("Screen practice ready — select the chessboard area", 5000)
@@ -154,6 +156,11 @@ class MainWindow(QMainWindow):
         self._close_report()
         self.stack.setCurrentWidget(self.game_screen)
         self.statusBar().showMessage(f"Session started — you play {launch.player_color_name}", 4000)
+
+    def _on_overlay_changed(self, overlay: OverlaySettings) -> None:
+        """Arrows, style or openings changed during a game: remember them."""
+        self.setup_screen.set_overlay_settings(overlay)
+        self.store.save(replace(self.store.load(), overlay=overlay))
 
     def _stop_controller(self) -> None:
         if self.controller is not None:

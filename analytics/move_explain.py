@@ -351,7 +351,16 @@ def recommendation_text(insight, my_color: chess.Color) -> str:
         return ""
     yours = insight.turn == my_color
     who = "you'd" if yours else "they'd"
-    if rec.move == best.move:
+    if insight.source == "opening":
+        head = (f"{rec.san} is the {insight.source_name} move"
+                + (" and the engine's top move." if rec.move == best.move else
+                   f"; it gives up {rec.win_loss:.1f}% win chance compared with {best.san}."))
+    elif insight.source == "style":
+        head = (f"{rec.san} fits the {insight.source_name} style"
+                + (f" ({insight.source_why})" if insight.source_why else "")
+                + (" and is the engine's top move." if rec.move == best.move else
+                   f"; it gives up {rec.win_loss:.1f}% win chance compared with {best.san}."))
+    elif rec.move == best.move:
         head = f"{rec.san} is also the engine's top move."
     else:
         head = (f"{rec.san} gives up {rec.win_loss:.1f}% win chance compared with {best.san}; "

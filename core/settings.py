@@ -16,6 +16,7 @@ from typing import Any
 
 import chess
 
+from core import repertoire
 from core.fileio import replace_with_retry
 from core.paths import user_data_dir
 
@@ -141,9 +142,18 @@ class OverlaySettings:
     # Show/hide every overlay at once from anywhere (global hotkey, "Off" = none).
     toggle_hotkey: str = "F8"
     text_size: str = "large"          # info panel text: normal | large | xlarge
+    # What the recommended move follows; all changed during a game from Screen Practice.
+    style: str = "balanced"           # key from analytics.style.STYLES
+    opening_white: str = repertoire.ANY        # keys from core.repertoire.OPENINGS
+    opening_black_e4: str = repertoire.ANY
+    opening_black_d4: str = repertoire.ANY
 
     def validated(self) -> OverlaySettings:
-        text_fields = {"info_placement", "toggle_hotkey", "text_size"}
+        from analytics.style import get_style      # analytics imports this module
+
+        openings = {slot: key if repertoire.is_valid(slot, key) else repertoire.ANY
+                    for slot in repertoire.SLOTS for key in (getattr(self, slot),)}
+        text_fields = {"info_placement", "toggle_hotkey", "text_size", "style", *openings}
         data = {f.name: bool(getattr(self, f.name)) for f in fields(self) if f.name not in text_fields}
         try:
             placement = InfoPlacement(self.info_placement)
@@ -151,7 +161,8 @@ class OverlaySettings:
             placement = InfoPlacement.OVERLAY
         hotkey = self.toggle_hotkey if self.toggle_hotkey in HOTKEYS else "F8"
         size = self.text_size if self.text_size in TEXT_SIZES else "large"
-        return OverlaySettings(info_placement=placement, toggle_hotkey=hotkey, text_size=size, **data)
+        return OverlaySettings(info_placement=placement, toggle_hotkey=hotkey, text_size=size,
+                               style=get_style(self.style).key, **openings, **data)
 
 
 HOTKEYS = ("Off", "F6", "F7", "F8", "F9", "F10", "Ctrl+Shift+O", "Ctrl+Alt+H")

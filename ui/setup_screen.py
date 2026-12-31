@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -82,6 +83,7 @@ class SetupScreen(QWidget):
         self._validate_timer = QTimer(self, singleShot=True, interval=250)
         self._validate_timer.timeout.connect(self._validate_position)
 
+        self._overlay_base = initial.overlay
         self._build()
         self.set_config(initial)
         # Re-detect when unset or stale (the packaged .exe unpacks the bundled
@@ -309,13 +311,16 @@ class SetupScreen(QWidget):
             "The move timer budgets each move from the position (trades instant, closed "
             "positions longest) and the Time control above; your clock is estimated from "
             "your detected moves. Pick the big display's area from the Screen Practice page. "
-            "The hotkey hides or shows every overlay at once, even while the browser is focused."))
+            "The hotkey hides or shows every overlay at once, even while the browser is focused. "
+            "Playing style and openings are picked in Screen Practice, where you can also change "
+            "the arrows during a game."))
         self.ov_arrows.toggled.connect(self._refresh_overlay_preview)
         self.target_accuracy.valueChanged.connect(lambda _v: self._refresh_overlay_preview())
         return card
 
     def _overlay_settings(self) -> OverlaySettings:
-        return OverlaySettings(
+        return replace(
+            self._overlay_base,            # keeps the style and openings, which are picked during a game
             show_arrows=self.ov_arrows.isChecked(),
             arrows_on_opponent_turn=self.ov_opponent.isChecked(),
             info_placement=InfoPlacement(self.ov_placement.currentData()),
@@ -325,7 +330,8 @@ class SetupScreen(QWidget):
             **{name: box.isChecked() for name, box in self.ov_info_boxes.items()},
         ).validated()
 
-    def _set_overlay_settings(self, s: OverlaySettings) -> None:
+    def set_overlay_settings(self, s: OverlaySettings) -> None:
+        self._overlay_base = s
         self.ov_arrows.setChecked(s.show_arrows)
         self.ov_opponent.setChecked(s.arrows_on_opponent_turn)
         self.ov_placement.setCurrentIndex(self.ov_placement.findData(s.info_placement.value))
@@ -468,7 +474,7 @@ class SetupScreen(QWidget):
         self.depth.setValue(e.analysis_depth)
         self.time_ms.setValue(e.analysis_time_ms)
         self.multipv.setValue(e.multipv)
-        self._set_overlay_settings(cfg.overlay)
+        self.set_overlay_settings(cfg.overlay)
         self._check_engine_path()
 
     # ======================================================== time control

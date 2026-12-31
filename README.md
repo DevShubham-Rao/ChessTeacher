@@ -74,6 +74,13 @@ Screen Practice reads a chessboard on your main display and draws move suggestio
 3. Start from the opening position if you can. The app uses it to learn what that board's pieces look like.
 4. Check that the position it shows matches the real board before trusting a suggestion.
 
+You can change these while you practice, from the panel next to the board or the Screen Practice page. Your choices are remembered.
+
+- **Arrows:** click a color to show or hide that arrow.
+- **Playing style:** 12 styles, such as Greedy attacker, Gambiteer, Positional and Endgame grinder. A style picks among moves close to your accuracy target, so it changes what kind of move you see without suggesting ones the engine rates as blunders.
+- **Openings:** pick one for White, one for Black against 1.e4, and one for Black against 1.d4 and other first moves. The app recommends its moves until your opponent leaves the lines it knows.
+- **Reset board:** if the position is wrong, this reads the board again. **Switch turn** fixes it when only the side to move is wrong.
+
 ## About the numbers
 
 - **Accuracy** uses the public Lichess formula. It can change as Stockfish looks deeper, and settles after the end-of-game review.

@@ -16,6 +16,7 @@ from analytics.screen_insight import (COLORS, LABELS, RECOMMENDED, Arrow, Insigh
                                       demo_insight, white_pov)
 from analytics.think_time import ThinkPlan, fmt_seconds
 from core.settings import OverlaySettings
+from ui.live_controls import LiveControls
 
 ARROW_OPACITY = 0.82
 MASK_PAD = 0.05                      # mask is drawn a bit wider than the arrows
@@ -269,7 +270,8 @@ class HudWindow(QWidget):
                     "#b8c0cc", 0.9))
         if ins.recommended is not None:
             r = ins.recommended
-            out.append((f"Recommended {r.san}  ({r.quality.value}, −{r.win_loss:.1f}%)",
+            label = "Recommended" if ins.source == "accuracy" else ins.source_name
+            out.append((f"{label} {r.san}  ({r.quality.value}, −{r.win_loss:.1f}%)",
                         COLORS[RECOMMENDED], 1.15))
             if self.settings.show_explanations:
                 from analytics.move_explain import explain
@@ -421,8 +423,8 @@ def render_panel_html(insight: Insight | None, settings: OverlaySettings, ctx: P
 
     rec, best = insight.recommended, insight.best
     if settings.show_recommended and rec is not None:
-        body = (f"<span style='color:{COLORS[RECOMMENDED]}; font-weight:700'>Recommended for your "
-                f"{insight.target_accuracy:.0f}%</span><br>"
+        body = (f"<span style='color:{COLORS[RECOMMENDED]}; font-weight:700'>"
+                f"{html.escape(insight.recommended_title)}</span><br>"
                 f"<span style='font-size:{big:.1f}pt; font-weight:700'>{html.escape(rec.san)}</span>&nbsp; "
                 f"{_chip(_quality_color(rec.quality), rec.quality.value)}&nbsp; "
                 f"<span style='color:{MUTED}'>{white_pov(rec.line, insight.turn)} · −{rec.win_loss:.1f}% win"
@@ -699,10 +701,12 @@ class MoveOverlay(QWidget):
         layout.setSpacing(6)
         self.seen = SeenBoardWidget()
         self.timer_bar = TimerBar()
+        self.controls = LiveControls(compact=True)
         self.panel = InfoPanel()
         self.toggle = QPushButton("Hide this panel")
         layout.addWidget(self.seen)
         layout.addWidget(self.timer_bar)
+        layout.addWidget(self.controls)
         layout.addWidget(self.panel, 1)
         layout.addWidget(self.toggle)
         layout.addWidget(QSizeGrip(self), 0, Qt.AlignBottom | Qt.AlignRight)

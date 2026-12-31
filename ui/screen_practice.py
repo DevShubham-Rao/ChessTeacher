@@ -4,16 +4,18 @@ from __future__ import annotations
 import json
 import logging
 import time
+from dataclasses import replace
 
 import chess
 import chess.engine
 from PySide6.QtCore import QPoint, QRect, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QGroupBox, QHBoxLayout,
-                               QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+                               QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from analytics.classify import MoveJudgement, judge_move
 from analytics.screen_insight import Insight, arrows_for, build_insight, game_accuracy
+from core import repertoire
 from core.paths import app_root, find_stockfish, user_data_dir
 from analytics.think_time import ClockEstimate, ThinkPlan, fmt_seconds, plan as plan_think_time
 from core.settings import EngineSettings, InfoPlacement, OverlaySettings, TimeControl
@@ -26,6 +28,7 @@ from ui.screen_debug import (CONFIDENT_ERROR, DetectionOverlay, TestBoardWindow,
 from analytics.move_explain import judgement_text
 from analytics.position_track import find_moves, movers, turn_from_marks
 from ui.hotkey import GlobalHotkey
+from ui.live_controls import LiveControls
 from ui.screen_overlay import (BoardArrowOverlay, BoardStatusFrame, HudData, HudWindow, InfoPanel,
                                MoveOverlay, PanelContext, SeenBoardWidget, SeenState, TimerBar,
                                TimerState, arrow_mask, arrow_switches, union_masks)
@@ -37,6 +40,7 @@ DEEPEN_DEPTH = 30                    # keep searching the current position up to
 DEEPEN_SECONDS = 30.0                # ... or this long
 MASK_GRACE = 1.5                     # s: old arrows may still be on screen right after a change
 ENGINE_RETRY = 5.0                   # s between engine restart attempts
+RESET_DELAY_MS = 250                 # reset board: time for our arrows to leave the screen
 SCAN_INTERVAL_MS = 500               # twice a second, so the move timer starts promptly
 BACKFILL_DEPTH = 14                  # grading positions the live search never finished ...
 BACKFILL_SECONDS = 0.4               # ... is quick, so the whole game gets graded
@@ -134,6 +138,7 @@ class BoardPicker(QWidget):
 class ScreenPracticePage(QWidget):
     """Screen practice page. Start launches a board picker and a separate overlay."""
     back_requested = Signal()
+    settings_changed = Signal(object)             # OverlaySettings, changed during a game
 
     def __init__(self, engine: EngineSettings, color: chess.Color, parent=None, *,
                  target_accuracy: float = 80, overlay: OverlaySettings | None = None,
@@ -193,6 +198,7 @@ class ScreenPracticePage(QWidget):
         self._engine_failed_at = 0.0
         self.results: dict[str, AnalysisResult] = {}  # position key -> deepest final result
         self.insight: Insight | None = None
+        self._shown: tuple[chess.Board, AnalysisResult] | None = None   # what the insight was built from
         self._render_pending = False
         # Arrows currently on screen, and where they cover the board (for scanning).
         self.arrows = []
@@ -214,11 +220,22 @@ class ScreenPracticePage(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(SCAN_INTERVAL_MS)
         self.timer.timeout.connect(self._scan)
+        self._reset_timer = QTimer(self)               # reset board: wait for the arrows to go
+        self._reset_timer.setSingleShot(True)
+        self._reset_timer.setInterval(RESET_DELAY_MS)
+        self._reset_timer.timeout.connect(self._finish_reset)
         self.clock_timer = QTimer(self)                # live move timer
         self.clock_timer.setInterval(100)
         self.clock_timer.timeout.connect(self._tick)
 
-        layout = QVBoxLayout(self)
+        # Scrolls on small screens instead of forcing the window taller than the display.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll, content = QScrollArea(), QWidget()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(30, 26, 30, 24)
         title = QLabel("Screen Practice")
         title.setObjectName("pageTitle")
@@ -263,9 +280,16 @@ class ScreenPracticePage(QWidget):
             self.side_group.addButton(btn)
             side_row.addWidget(btn)
         side_row.addStretch(1)
+        # Arrows, style, openings and board reset: here and in the floating panel.
+        self.controls = LiveControls()
+        for controls in (self.controls, self.overlay.controls):
+            controls.changed.connect(self.change_settings)
+            controls.reset_requested.connect(self.reset_board)
+            controls.turn_requested.connect(self.switch_turn)
         self._update_side_buttons()
         layout.addWidget(self.select_btn)
         layout.addLayout(side_row)
+        layout.addWidget(self.controls)
         layout.addWidget(self.all_btn)
         row = QHBoxLayout()
         row.addWidget(self.overlay_btn)
@@ -814,6 +838,8 @@ class ScreenPracticePage(QWidget):
         # the scan timer again: never let two scans run inside each other.
         if getattr(self, "_scanning", False):
             return
+        if QApplication.activePopupWidget() is not None:
+            return                        # an open style/opening list may cover the board
         self._scanning = True
         try:
             self._scan_once()
@@ -908,6 +934,7 @@ class ScreenPracticePage(QWidget):
         pieces moved since the last known position, else assume it is yours."""
         old = self.board
         self._prev = None
+        scanned.fullmove_number = self._next_move_number()
         if scanned.board_fen() == START_BOARD_FEN:
             self.board, self._turn_known, self._turn_how = scanned, True, ""
             return
@@ -929,6 +956,65 @@ class ScreenPracticePage(QWidget):
         if self.debug_check.isChecked():
             side = "White" if scanned.turn == chess.WHITE else "Black"
             self._debug(f"Re-synced: {side} to move ({how})")
+
+    def _next_move_number(self) -> int:
+        """Move number for a position read afresh. A scan doesn't show it, and starting at 1
+        again would overwrite the grades of the moves already played."""
+        return self.moves_seen[-1][1].fullmove_number + 1 if self.moves_seen else 1
+
+    def _forget_position(self) -> None:
+        """Drop the followed position and its running search; grades and clock stay."""
+        self._request_id += 1                     # ignore results still on their way
+        self._prev = None
+        self._unmatched = ""
+        self._live_board = self._analysis_board = None
+        self._analysis_kind = ""
+        self._turn_key = ""
+        self.insight = self._shown = None
+        self._set_arrows([])
+
+    def reset_board(self) -> None:
+        """The position is wrong: forget it and read the board from the screen again."""
+        if self.board_rect is None:
+            self.status.setText("Select the board first.")
+            return
+        self._debug("Board reset by you: reading it from the screen again")
+        self._forget_position()
+        self.board = None
+        self._turn_known, self._turn_how = False, ""
+        self.note = "Reading the board again…"
+        self.status.setText(self.note)
+        self._set_seen(SeenState("warn", self.note))
+        # Read once our own arrows are off the screen: squares under them are only guessed.
+        self.timer.stop()
+        self._reset_timer.start()
+        self._schedule_render()
+
+    def _finish_reset(self) -> None:
+        if self.board_rect is None:
+            return
+        self._mask_prev = None
+        self.timer.start()
+        self._scan()
+
+    def switch_turn(self) -> None:
+        """The pieces are right but the wrong side is to move."""
+        if self.board is None:
+            self.status.setText("No position yet: select the board first.")
+            return
+        board = self.board.copy(stack=False)
+        board.turn = not board.turn
+        board.ep_square = None
+        side = "White" if board.turn == chess.WHITE else "Black"
+        if not board.is_valid():
+            self.status.setText(f"It can't be {side}'s turn here ({describe_invalid(board)}).")
+            return
+        self._forget_position()
+        board.fullmove_number = self._next_move_number()
+        self.board, self._turn_known, self._turn_how = board, True, "set by you"
+        self._debug(f"Turn switched by you: {side} to move")
+        self._analyse(f"{side} to move, set by you")
+        self._update_seen(board, "Position re-synced", len(board.piece_map()), 0)
 
     def _marked_squares(self) -> set[chess.Square]:
         """Highlighted squares in the last capture, as chess squares."""
@@ -986,7 +1072,7 @@ class ScreenPracticePage(QWidget):
         self.board = None
         self._unmatched = ""
         self._turn_known = False
-        self.insight = None
+        self.insight = self._shown = None
         self._set_arrows([])
         self._set_seen(SeenState())
         if self.board_rect is not None and self.timer.isActive():
@@ -1000,6 +1086,31 @@ class ScreenPracticePage(QWidget):
         color = self.color if color is None else color
         self.white_btn.setChecked(color == chess.WHITE)
         self.black_btn.setChecked(color == chess.BLACK)
+        self._refresh_controls(color)
+
+    def _refresh_controls(self, color: chess.Color | None = None) -> None:
+        for controls in (self.controls, self.overlay.controls):
+            controls.set_state(self.settings, self.color if color is None else color)
+
+    def change_settings(self, changes: dict) -> None:
+        """Arrows, style or opening changed in the live controls: use it right away."""
+        self.settings = replace(self.settings, **changes).validated()
+        self._refresh_controls()
+        if self._shown is not None:
+            self.insight = self._build_insight(*self._shown)
+        self._apply_visibility()
+        self._schedule_render()
+        self._debug("Changed: " + ", ".join(f"{k} = {v if v != '' else 'any'}" for k, v in changes.items()))
+        self.settings_changed.emit(self.settings)
+
+    def _build_insight(self, board: chess.Board, result: AnalysisResult) -> Insight:
+        """Style and openings only steer your own moves."""
+        self._shown = (board, result)
+        if board.turn != self.color:
+            return build_insight(board, result, self.target_accuracy)
+        s = self.settings
+        book = repertoire.book_move(board, [getattr(s, slot) for slot in repertoire.SLOTS])
+        return build_insight(board, result, self.target_accuracy, s.style, book)
 
     def _new_game(self) -> None:
         self._prev = None
@@ -1086,7 +1197,7 @@ class ScreenPracticePage(QWidget):
             msg = f"Can't analyse this position ({reason}). Check the board selection and piece detection."
             self.status.setText(msg)
             self.note = msg
-            self.insight = None
+            self.insight = self._shown = None
             self._set_arrows([])
             self._schedule_render()
             if self.debug_check.isChecked():
@@ -1103,7 +1214,9 @@ class ScreenPracticePage(QWidget):
             self._schedule_render()
             return
         cached = self.results.get(key)
-        self.insight = build_insight(board, cached, self.target_accuracy) if cached else None
+        self.insight = self._shown = None
+        if cached is not None:
+            self.insight = self._build_insight(board, cached)
         self._update_arrows()
         self._submit(board, "live")
         self._schedule_render()
@@ -1128,7 +1241,7 @@ class ScreenPracticePage(QWidget):
         elif result.key in self.results and len(self.results[result.key].lines) > len(result.lines):
             return                        # keep showing every move until the new search catches up
         self._update_plan(board, result, lock=result.final)
-        self.insight = build_insight(board, result, self.target_accuracy)
+        self.insight = self._build_insight(board, result)
         self._update_arrows()
         self._schedule_render()
 
@@ -1274,6 +1387,7 @@ class ScreenPracticePage(QWidget):
 
     def stop(self):
         self.timer.stop()
+        self._reset_timer.stop()
         self.clock_timer.stop()
         self._render_timer.stop()
         self.overlay.hide()

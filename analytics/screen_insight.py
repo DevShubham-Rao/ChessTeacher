@@ -13,6 +13,7 @@ import chess
 
 from analytics.accuracy import move_accuracy, target_win_loss
 from analytics.classify import MoveJudgement, Quality, is_sacrifice, line_win, quality_from_loss
+from analytics.style import BALANCED, get_style, pick
 from engine.types import AnalysisResult, Line
 
 # Arrow / label colours. Recommended has its own colour on top of the grade colours.
@@ -61,6 +62,17 @@ class Insight:
     target_accuracy: float
     target_loss: float
     per_grade: dict[Quality, MoveInfo] = field(default_factory=dict)
+    source: str = "accuracy"      # what picked the recommended move: accuracy | style | opening
+    source_name: str = ""         # the style's or opening's name
+    source_why: str = ""          # what the style liked about the move
+
+    @property
+    def recommended_title(self) -> str:
+        if self.source == "opening":
+            return f"Your opening: {self.source_name}"
+        if self.source == "style":
+            return f"{self.source_name} move (your {self.target_accuracy:.0f}%)"
+        return f"Recommended for your {self.target_accuracy:.0f}%"
 
     @property
     def best(self) -> MoveInfo | None:
@@ -88,7 +100,9 @@ def white_pov(line: Line, turn: chess.Color) -> str:
     return f"{line.cp * sign / 100:+.2f}"
 
 
-def build_insight(board: chess.Board, result: AnalysisResult, target_accuracy: float) -> Insight:
+def build_insight(board: chess.Board, result: AnalysisResult, target_accuracy: float,
+                  style: str = BALANCED, book: tuple[chess.Move, str] | None = None) -> Insight:
+    """``book`` is (move, opening name) when a chosen opening covers this position."""
     lines = result.lines
     target = target_win_loss(target_accuracy)
     if not lines:
@@ -101,15 +115,28 @@ def build_insight(board: chess.Board, result: AnalysisResult, target_accuracy: f
         brilliant = (i == 0 and best_win < 97 and is_sacrifice(board, line.move))
         moves.append(MoveInfo(line, quality_from_loss(loss, i == 0, brilliant), loss,
                               line_win(line), move_accuracy(loss)))
-    # Recommended: the move whose loss is closest to what the target accuracy
-    # allows per move; ties go to the stronger move.
-    rec_idx = min(range(len(moves)), key=lambda i: (abs(moves[i].win_loss - target), i))
-    moves[rec_idx] = replace(moves[rec_idx], recommended=True)
+    book_idx = next((i for i, m in enumerate(moves) if book and m.move == book[0]), None)
+    source, name, why = "accuracy", "", ""
+    if book_idx is not None:
+        rec_idx, source, name = book_idx, "opening", book[1]
+    elif book and not result.final:
+        rec_idx, source, name = None, "opening", book[1]      # not scored yet: don't flash another move
+    elif style != BALANCED:
+        chosen = get_style(style)
+        rec_idx, why = pick(board, chosen, [(m.line, m.win_loss) for m in moves], target)
+        source, name = "style", chosen.name
+    else:
+        # The move whose loss is closest to what the target accuracy allows per move;
+        # ties go to the stronger move.
+        rec_idx = min(range(len(moves)), key=lambda i: (abs(moves[i].win_loss - target), i))
+    if rec_idx is not None:
+        moves[rec_idx] = replace(moves[rec_idx], recommended=True)
     per_grade: dict[Quality, MoveInfo] = {}
     for info in moves:                       # first (= strongest) move of each grade
         per_grade.setdefault(info.quality, info)
     return Insight(board.fen(), board.turn, result.depth, result.nodes, result.seconds,
-                   result.final, tuple(moves), moves[rec_idx], target_accuracy, target, per_grade)
+                   result.final, tuple(moves), None if rec_idx is None else moves[rec_idx],
+                   target_accuracy, target, per_grade, source, name, why)
 
 
 @dataclass(frozen=True)
