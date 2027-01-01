@@ -162,12 +162,14 @@ def test_arrow_buttons_work_during_a_game_and_both_copies_agree(page):
 
 def test_style_and_opening_change_the_recommendation_at_once(page):
     p = page(CHOICE)
+    p.board = CHOICE.copy()
     p.insight = p._build_insight(CHOICE.copy(), _result(CHOICE, CHOICE_LINES))
     p.change_settings({"style": "greedy_attacker"})
     assert p.insight.recommended.san == "Nxe5"
     p.change_settings({"style": "classical"})
     assert p.insight.recommended.san == "O-O"
     start = chess.Board()
+    p.board = start.copy()
     p.insight = p._build_insight(start, _result(start, [("e2e4", 35), ("c2c4", 15)]))
     p.change_settings({"opening_white": "english"})
     assert p.insight.recommended.san == "c4"
@@ -180,7 +182,7 @@ def test_compact_controls_show_only_your_sides_openings(page):
     controls = page(chess.Board()).overlay.controls
     controls.more_btn.click()
     assert not controls.combos["opening_white"].isHidden() and controls.combos["opening_black_e4"].isHidden()
-    controls.set_state(OverlaySettings(), chess.BLACK)
+    controls.set_state(OverlaySettings(), chess.BLACK, 1500)
     assert controls.combos["opening_white"].isHidden() and not controls.combos["opening_black_d4"].isHidden()
 
 

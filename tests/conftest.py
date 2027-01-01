@@ -2,6 +2,8 @@ import os
 
 # Run Qt headless in tests / CI.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Maia runs only in the tests that ask for it.
+os.environ["MAIA_DIR"] = "none"
 
 import sys  # noqa: E402
 import time  # noqa: E402

@@ -125,6 +125,7 @@ class MainWindow(QMainWindow):
             self.store.save(config)
             self.screen_page = ScreenPracticePage(config.engine, config.resolve_color(), self,
                                                   target_accuracy=config.target_accuracy,
+                                                  target_elo=config.target_elo,
                                                   overlay=config.overlay,
                                                   time_control=config.time_control)
             self.screen_page.back_requested.connect(self.show_setup)
@@ -157,10 +158,11 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.game_screen)
         self.statusBar().showMessage(f"Session started — you play {launch.player_color_name}", 4000)
 
-    def _on_overlay_changed(self, overlay: OverlaySettings) -> None:
-        """Arrows, style or openings changed during a game: remember them."""
+    def _on_overlay_changed(self, overlay: OverlaySettings, elo: int) -> None:
+        """Arrows, Elo, style or openings changed during a game: remember them."""
         self.setup_screen.set_overlay_settings(overlay)
-        self.store.save(replace(self.store.load(), overlay=overlay))
+        self.setup_screen.target_elo.setValue(elo)
+        self.store.save(replace(self.store.load(), overlay=overlay, target_elo=elo))
 
     def _stop_controller(self) -> None:
         if self.controller is not None:

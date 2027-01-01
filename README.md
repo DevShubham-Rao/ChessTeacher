@@ -43,7 +43,7 @@ There is no ready-made download yet, so you run it from source. You need Windows
    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    ```
 
-2. Download [Stockfish for Windows](https://stockfishchess.org/download/), unzip it, and put the `.exe` in `assets\engine\`. [More help here](assets/engine/README.md).
+2. Download [Stockfish for Windows](https://stockfishchess.org/download/), unzip it, and put the `.exe` in `assets\engine\`. [More help here](assets/engine/README.md). For Screen Practice suggestions that fit your Elo, [add Maia](assets/engine/README.md#maia-moves-for-your-elo) too.
 
 3. Start the app:
 
@@ -77,7 +77,10 @@ Screen Practice reads a chessboard on your main display and draws move suggestio
 You can change these while you practice, from the panel next to the board or the Screen Practice page. Your choices are remembered.
 
 - **Arrows:** click a color to show or hide that arrow.
-- **Playing style:** 12 styles, such as Greedy attacker, Gambiteer, Positional and Endgame grinder. A style changes what kind of move is recommended. Your accuracy target then only limits how much a move may give up, so suggestions are usually stronger than the target.
+- **Playing style:** 12 styles, such as Greedy attacker, Gambiteer, Positional and Endgame grinder. A style changes what kind of move is recommended. It picks between the moves that players at your Elo really play.
+- **Your Elo:** suggestions are moves that real players of this rating often choose, from 1100 to 1900, with their blunders left out. Your accuracy target limits how much a move may give up. These are Lichess ratings, which usually run higher than Chess.com's. Without Maia, suggestions follow your accuracy target only.
+- **Mate in N:** when you have a forced checkmate, a purple button appears on the panel. Click it to see your moves as numbered purple arrows. A number with a question mark, like `2?`, only works against one reply, so don't premove it.
+- **Premoves:** if you enter a premove while the other side is still thinking, the app sees it, keeps the real position and waits for the reply.
 - **Openings:** pick one for White, one for Black against 1.e4, and one for Black against 1.d4 and other first moves. The app recommends its moves until your opponent leaves the lines it knows.
 - **Reset board:** if the position is wrong, this reads the board again. **Switch turn** fixes it when only the side to move is wrong.
 
@@ -88,7 +91,7 @@ You can change these while you practice, from the panel next to the board or the
 
 ## Privacy
 
-Games and settings are saved on your computer in `%APPDATA%\ChessTrainingStudio`. Stockfish also runs on your computer, and there is no account to make. Finished games are saved automatically, and unfinished ones are kept after 5 moves.
+Games and settings are saved on your computer in `%APPDATA%\ChessTrainingStudio`. Stockfish and Maia also run on your computer, and there is no account to make. Finished games are saved automatically, and unfinished ones are kept after 5 moves.
 
 ## If it won't start
 
@@ -104,12 +107,12 @@ Games and settings are saved on your computer in `%APPDATA%\ChessTrainingStudio`
 .\build.ps1 -Python .\.venv\Scripts\python.exe
 ```
 
-The last command runs the tests and builds `dist\ChessTrainingStudio.exe`. It needs Stockfish in `assets\engine\stockfish.exe` and its license in `assets\engine\Stockfish-COPYING.txt`.
+The last command runs the tests and builds `dist\ChessTrainingStudio.exe`. It needs Stockfish in `assets\engine\stockfish.exe` and its license in `assets\engine\Stockfish-COPYING.txt`. Maia is included when its files are there.
 
 | Folder | What's in it |
 | --- | --- |
 | `core/` | Game rules, clock, settings and history |
-| `engine/` | Talking to Stockfish |
+| `engine/` | Talking to Stockfish and Maia |
 | `analytics/` | Accuracy, move grades, pacing and reports |
 | `ui/` | The PySide6 windows and panels |
 | `tests/` | Test suite. Put Stockfish in `assets\engine\` first, because one test needs it |
@@ -117,5 +120,6 @@ The last command runs the tests and builds `dist\ChessTrainingStudio.exe`. It ne
 ## Credits
 
 - [Stockfish](https://github.com/official-stockfish/Stockfish), the chess engine (GPLv3). If you share a build that includes it, include its license and a link to its source.
+- [Maia](https://github.com/CSSLab/maia-chess), trained on human games, run by [Leela Chess Zero](https://github.com/LeelaChessZero/lc0) (both GPLv3). The same rule applies to a build that includes them.
 - [python-chess](https://github.com/niklasf/python-chess) for chess rules and [PySide6](https://doc.qt.io/qtforpython-6/) for the interface.
 - Chess piece images by Colin M.L. Burnett, from [Wikimedia Commons](https://commons.wikimedia.org/wiki/Category:SVG_chess_pieces).

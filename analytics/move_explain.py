@@ -355,6 +355,11 @@ def recommendation_text(insight, my_color: chess.Color) -> str:
         head = (f"{rec.san} is the {insight.source_name} move"
                 + (" and the engine's top move." if rec.move == best.move else
                    f"; it gives up {rec.win_loss:.1f}% win chance compared with {best.san}."))
+    elif insight.source == "elo":
+        head = (f"{rec.san} is a move players around {insight.elo} find here"
+                + (f" ({insight.source_why})" if insight.source_why else "")
+                + (", and the engine's top move." if rec.move == best.move else
+                   f"; it gives up {rec.win_loss:.1f}% win chance compared with {best.san}."))
     elif insight.source == "style":
         head = (f"{rec.san} fits the {insight.source_name} style"
                 + (f" ({insight.source_why})" if insight.source_why else "")
@@ -366,6 +371,11 @@ def recommendation_text(insight, my_color: chess.Color) -> str:
         head = (f"{rec.san} gives up {rec.win_loss:.1f}% win chance compared with {best.san}; "
                 f"your {insight.target_accuracy:.0f}% target allows about {insight.target_loss:.1f}% "
                 f"a move, so it is a realistic move for your level.")
+    share = insight.share_of(rec.san)
+    if share >= 0.01:
+        others = [f"{san} {p:.0%}" for san, p in insight.human if san != rec.san and p >= 0.05][:3]
+        head += (f" About {share:.0%} of {insight.elo}-rated players choose it"
+                 + (f" (also common: {', '.join(others)})" if others else "") + ".")
     return f"{head} After it {who} still be {standing(rec.win_after)} ({rec.win_after:.0f}% win)."
 
 

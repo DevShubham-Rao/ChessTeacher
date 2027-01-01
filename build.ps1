@@ -30,5 +30,8 @@ Write-Host "Building (this takes a minute or two)..." -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
 Copy-Item "assets\engine\Stockfish-COPYING.txt" "dist\Stockfish-COPYING.txt" -Force
+if (Test-Path "assets\engine\maia\lc0-COPYING.txt") {
+    Copy-Item "assets\engine\maia\lc0-COPYING.txt" "dist\lc0-COPYING.txt" -Force
+}
 $exe = Get-Item "dist\ChessTrainingStudio.exe"
 Write-Host ("Built {0} ({1:N0} MB)" -f $exe.FullName, ($exe.Length / 1MB)) -ForegroundColor Green

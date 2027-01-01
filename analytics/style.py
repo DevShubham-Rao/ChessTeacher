@@ -9,6 +9,7 @@ the usual schools and player types (romantic, classical, hypermodern, activist, 
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -20,6 +21,7 @@ from analytics.move_explain import (CENTER, VALUES, _legal_prefix, balance, hang
 from engine.types import Line
 
 BALANCED = "balanced"
+RARE = 0.15                         # moves played this much less than the favourite aren't considered
 LOSS_WEIGHT = 0.35                  # style points one lost win% costs
 EVEN_CAPTURE = 0.3                  # "grab" value of a capture that wins nothing
 ENDGAME_MATERIAL = 26               # total piece value (no pawns/kings) at which the endgame starts
@@ -35,7 +37,7 @@ class Style:
 
 
 STYLES: tuple[Style, ...] = (
-    Style(BALANCED, "Balanced", "Only your accuracy target decides"),
+    Style(BALANCED, "Balanced", "The most natural move for your Elo"),
     Style("greedy_attacker", "Greedy attacker", "Grabs material, then goes for the king", 3.0,
           {"grab": 2.2, "king_attack": 1.7, "check": 1.2, "threat": 0.9, "storm": 1.2, "trade": -0.6}),
     Style("attacker", "All-out attacker", "Hunts the king and sacrifices for it, like Tal", 3.0,
@@ -229,6 +231,34 @@ def pick(board: chess.Board, style: Style, candidates: list[tuple[Line, float]],
             best_index, best_score = i, score
             why = _reason(style, points, features(fen, line))
     return best_index, why
+
+
+def human_limit(target_loss: float) -> float:
+    """Most win% a move typical for your rating may lose and still be recommended."""
+    return 1.5 * target_loss + 1.0
+
+
+def pick_human(board: chess.Board, style: Style, candidates: list[tuple[Line, float]],
+               target_loss: float, share: dict[chess.Move, float]) -> tuple[int, str]:
+    """Like ``pick``, but among the moves players of your rating really play. ``share`` is
+    how often they choose each move. Their blunders are left out: this is still a coach."""
+    mate = candidates[0][0].mate
+    playable = [(i, line, share.get(line.move, 0.0)) for i, (line, loss) in enumerate(candidates)
+                if loss <= human_limit(target_loss)
+                and not (mate is not None and mate > 0 and line.mate is None)]
+    top = max(p for _i, _line, p in playable)
+    if top < 0.01:
+        return 0, "hard to see at this level, but nothing easier holds up"
+    fen, best = board.fen(), None
+    for i, line, p in playable:
+        if p < RARE * top:
+            continue
+        found = features(fen, line) if style.weights else {}
+        points = {name: weight * found[name] for name, weight in style.weights.items()}
+        score = sum(points.values()) + math.log(p)
+        if best is None or score > best[0]:
+            best = (score, i, _reason(style, points, found))
+    return best[1], best[2]
 
 
 def _reason(style: Style, points: dict[str, float], found: dict[str, float]) -> str:

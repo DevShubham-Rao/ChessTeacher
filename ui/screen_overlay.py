@@ -59,6 +59,16 @@ def paint_arrows(p: QPainter, w: float, h: float, arrows: list[Arrow], orientati
             QPointF(base.x() + nx * head_w / 2, base.y() + ny * head_w / 2),
             QPointF(base.x() - nx * head_w / 2, base.y() - ny * head_w / 2),
         ]))
+        if arrow.label:
+            middle, r = QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2), (0.2 + pad) * s
+            p.drawEllipse(middle, r, r)
+            font = QFont("Segoe UI")
+            font.setPixelSize(max(8, int(s * 0.26)))
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(QColor("#101410"))
+            p.drawText(QRectF(middle.x() - r, middle.y() - r, 2 * r, 2 * r), Qt.AlignCenter, arrow.label)
+            p.setPen(Qt.NoPen)
 
 
 def arrow_mask(arrows: list[Arrow], orientation: chess.Color, size: int = 480) -> QImage | None:
@@ -270,7 +280,7 @@ class HudWindow(QWidget):
                     "#b8c0cc", 0.9))
         if ins.recommended is not None:
             r = ins.recommended
-            label = "Recommended" if ins.source == "accuracy" else ins.source_name
+            label = "Recommended" if ins.source in ("accuracy", "elo") else ins.source_name
             out.append((f"{label} {r.san}  ({r.quality.value}, −{r.win_loss:.1f}%)",
                         COLORS[RECOMMENDED], 1.15))
             if self.settings.show_explanations:

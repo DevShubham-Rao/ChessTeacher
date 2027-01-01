@@ -19,6 +19,7 @@ from core import repertoire
 from core.paths import app_root, find_stockfish, user_data_dir
 from analytics.think_time import ClockEstimate, ThinkPlan, fmt_seconds, plan as plan_think_time
 from core.settings import EngineSettings, InfoPlacement, OverlaySettings, TimeControl
+from engine.maia import HumanMoves, MaiaJob, MaiaThread, find_maia, net_for
 from engine.threads import AnalysisJob, AnalysisThread
 from engine.types import AnalysisResult, position_key
 from ui.board_vision import (PieceLibrary, highlighted_squares, read_squares, scaled_scan,
@@ -26,7 +27,9 @@ from ui.board_vision import (PieceLibrary, highlighted_squares, read_squares, sc
 from ui.screen_debug import (CONFIDENT_ERROR, DetectionOverlay, TestBoardWindow, annotate_scan,
                              debug_dir, inspect_capture, render_board_image, timestamp)
 from analytics.move_explain import judgement_text
-from analytics.position_track import find_moves, movers, turn_from_marks
+from analytics.position_track import (find_moves, find_premoves, movers, placement, resolve_premoves,
+                                      turn_from_marks)
+from analytics.premove import MatePlan, advance, mate_plan, plan_arrows
 from ui.hotkey import GlobalHotkey
 from ui.live_controls import LiveControls
 from ui.screen_overlay import (BoardArrowOverlay, BoardStatusFrame, HudData, HudWindow, InfoPanel,
@@ -138,16 +141,26 @@ class BoardPicker(QWidget):
 class ScreenPracticePage(QWidget):
     """Screen practice page. Start launches a board picker and a separate overlay."""
     back_requested = Signal()
-    settings_changed = Signal(object)             # OverlaySettings, changed during a game
+    settings_changed = Signal(object, int)        # OverlaySettings, target Elo: changed during a game
 
     def __init__(self, engine: EngineSettings, color: chess.Color, parent=None, *,
-                 target_accuracy: float = 80, overlay: OverlaySettings | None = None,
+                 target_accuracy: float = 80, target_elo: int = 1500, overlay: OverlaySettings | None = None,
                  time_control: TimeControl | None = None):
         super().__init__(parent)
         self.engine_settings = engine.validated()
         self.engine_path = self._resolve_engine_path()
         self.color = color
         self.target_accuracy = target_accuracy
+        self.target_elo = target_elo
+        # What players of your rating would play (Maia, its own background thread).
+        self.maia: MaiaThread | None = None
+        self._maia_failed = False
+        self.human: dict[tuple[str, int], dict[chess.Move, float]] = {}    # (position key, rating)
+        # Forced mate for you, its premoves, and the premoves seen waiting on the board.
+        self.mate: MatePlan | None = None
+        self._mate_key = ""
+        self.show_premoves = False
+        self.premoves: list[chess.Move] = []
         self.settings = (overlay or OverlaySettings()).validated()
         self.time_control = time_control or TimeControl()
         # Move timer: when the current turn started, its time budget, your estimated clock.
@@ -239,7 +252,7 @@ class ScreenPracticePage(QWidget):
         layout.setContentsMargins(30, 26, 30, 24)
         title = QLabel("Screen Practice")
         title.setObjectName("pageTitle")
-        self.instructions = QLabel("Set the game to the starting position, choose Select board, then drag around the chessboard on your primary screen. The scanner learns that site's pieces from the starting position, then follows the game: coloured arrows on the board show the best move, the move recommended for your accuracy target and one move of every other grade; the info panel shows the full analysis.")
+        self.instructions = QLabel("Set the game to the starting position, choose Select board, then drag around the chessboard on your primary screen. The scanner learns that site's pieces from the starting position, then follows the game: coloured arrows on the board show the best move, a natural move for your Elo and one move of every other grade; the info panel shows the full analysis.")
         self.instructions.setWordWrap(True)
         self.status = QLabel("Ready to select a board.")
         self.status.setWordWrap(True)
@@ -286,6 +299,7 @@ class ScreenPracticePage(QWidget):
             controls.changed.connect(self.change_settings)
             controls.reset_requested.connect(self.reset_board)
             controls.turn_requested.connect(self.switch_turn)
+            controls.premoves_requested.connect(self.toggle_premoves)
         self._update_side_buttons()
         layout.addWidget(self.select_btn)
         layout.addLayout(side_row)
@@ -723,7 +737,7 @@ class ScreenPracticePage(QWidget):
         """Show each overlay window if it is switched on and nothing hides them all."""
         shown = not self.overlays_hidden
         on_board = shown and self.board_rect is not None
-        self.arrow_overlay.setVisible(on_board and self.settings.show_arrows)
+        self.arrow_overlay.setVisible(on_board and (self.settings.show_arrows or self.show_premoves))
         self.status_frame.setVisible(on_board and self.settings.show_status_frame)
         self.overlay.setVisible(on_board and self._side_on)
         if shown and self._hud_on and self.hud_rect is not None:
@@ -869,6 +883,9 @@ class ScreenPracticePage(QWidget):
                 self._new_game()              # don't mix the last game's grades and clock in
             self._resync(scanned)
             note = "Position scanned" if scanned.board_fen() == START_BOARD_FEN else "Position re-synced"
+        elif (premove_note := self._scan_premoves(scanned)):
+            self._unmatched = ""
+            note = premove_note
         elif self.board.board_fen() != scanned.board_fen():
             moves = self._moves_to(scanned)
             if moves:
@@ -920,13 +937,56 @@ class ScreenPracticePage(QWidget):
             self.board = flipped
         return moves
 
+    def _scan_premoves(self, scanned: chess.Board) -> str:
+        """Your pieces moved while the opponent is still to move: that is a premove, not a
+        move. Keep the real position and remember it. Returns a note, or "" if none of this fits."""
+        fen = scanned.board_fen()
+        if self.premoves:
+            if fen == placement(self.board, self.premoves):
+                return self._premove_note()
+            if fen == self.board.board_fen():
+                self._set_premoves([])
+                return "Premove cancelled"
+            resolved = resolve_premoves(self.board, self.premoves, fen)
+            if resolved is not None:
+                moves, waiting = resolved
+                self._play_moves(moves)
+                self._set_premoves(waiting)
+                return self._premove_note() if waiting else "Your premove was played"
+        if self.board.turn == self.color or not self._turn_known or fen == self.board.board_fen():
+            return ""
+        plan = tuple(s.move for s in self.mate.steps) if self.mate and not self.mate.play else ()
+        found = find_premoves(self.board, fen, self.color, plan)
+        if not found:
+            return ""
+        self._set_premoves(found)
+        self._debug(f"Premove seen: {' '.join(m.uci() for m in found)}")
+        return self._premove_note()
+
+    def _premove_note(self) -> str:
+        names = []
+        for m in self.premoves:
+            piece = self.board.piece_at(m.from_square)
+            letter = piece.symbol().upper().replace("P", "") if piece else ""
+            names.append(letter + chess.square_name(m.from_square) + "-" + chess.square_name(m.to_square))
+        return f"Premove set: {', '.join(names)}, waiting for your opponent"
+
+    def _set_premoves(self, premoves: list[chess.Move]) -> None:
+        if premoves != self.premoves:
+            self.premoves = premoves
+            self._show_mate()
+
     def _play_moves(self, moves: list[chess.Move]) -> None:
+        self.premoves = []
         for move in moves:
+            self.mate = advance(self.mate, self.board, move, self.color)
             self._finish_my_turn(self.board)
             self._record_move(self.board, move)
             self._prev = (self.board.copy(stack=False), move)
             self.board = self.board.copy()
             self.board.push(move)
+        self._mate_key = position_key(self.board)
+        self._show_mate()
         self._turn_known = True
         self._turn_how = ""
 
@@ -959,6 +1019,46 @@ class ScreenPracticePage(QWidget):
             side = "White" if scanned.turn == chess.WHITE else "Black"
             self._debug(f"Re-synced: {side} to move ({how})")
 
+    def _drop_mate(self) -> None:
+        self.mate, self._mate_key, self.premoves, self.show_premoves = None, "", [], False
+        self._show_mate()
+
+    def _refresh_mate(self, board: chess.Board, result: AnalysisResult) -> None:
+        """Is there a forced mate for you in this position?"""
+        key = position_key(board)
+        new = mate_plan(board, result.best, self.color)
+        old = self.mate if self._mate_key == key else None
+        if old is not None and (not result.final if new is None else
+                                (old.sure, len(old.steps)) >= (new.sure, len(new.steps))
+                                and old.mate_in <= new.mate_in):
+            new = old                     # as good: keep the premoves you were already shown
+        if new is None:
+            self.show_premoves = False
+        if (new, key) != (self.mate, self._mate_key):
+            self.mate, self._mate_key = new, key
+            self._show_mate()
+
+    def toggle_premoves(self) -> None:
+        """The "Mate in N" pop-up was clicked."""
+        self.show_premoves = self.mate is not None and not self.show_premoves
+        self._show_mate()
+
+    def _premoves_followed(self) -> int:
+        """How many of the suggested premoves are already waiting on the board."""
+        steps = [s.move for s in self.mate.steps] if self.mate and not self.mate.play else []
+        n = len(self.premoves)
+        return n if n and steps[:n] == self.premoves else 0
+
+    def _show_mate(self) -> None:
+        note = ""
+        if self.premoves:
+            done = self._premoves_followed()
+            note = (f"✓ Premove {done} of {len(self.mate.steps)} set." if done else
+                    "You set a different premove." if self.mate else "")
+        for controls in (self.controls, self.overlay.controls):
+            controls.set_mate(self.mate, self.show_premoves, note)
+        self._apply_visibility()
+
     def _next_move_number(self) -> int:
         """Move number for a position read afresh. A scan doesn't show it, and starting at 1
         again would overwrite the grades of the moves already played."""
@@ -966,6 +1066,7 @@ class ScreenPracticePage(QWidget):
 
     def _forget_position(self) -> None:
         """Drop the followed position and its running search; grades and clock stay."""
+        self._drop_mate()
         self._request_id += 1                     # ignore results still on their way
         self._prev = None
         self._unmatched = ""
@@ -1033,6 +1134,9 @@ class ScreenPracticePage(QWidget):
     def _update_seen(self, scanned: chess.Board, note: str, pieces: int, unsure: int) -> None:
         """Steady 'what the app sees' indicator (frame label + mini board)."""
         board = self.board
+        if board is not None and self.premoves:
+            self._set_seen(SeenState("ok", "✓ Premove seen", note, board, None))
+            return
         if board is None:
             state = SeenState("bad", "Can't read a legal position", describe_invalid(scanned) +
                               " - check the board selection", scanned, None)
@@ -1071,6 +1175,7 @@ class ScreenPracticePage(QWidget):
         name = "White" if color == chess.WHITE else "Black"
         self._debug(f"Now playing {name} ({name} at the bottom of the board)")
         self._new_game()
+        self._drop_mate()
         self.board = None
         self._unmatched = ""
         self._turn_known = False
@@ -1092,27 +1197,81 @@ class ScreenPracticePage(QWidget):
 
     def _refresh_controls(self, color: chess.Color | None = None) -> None:
         for controls in (self.controls, self.overlay.controls):
-            controls.set_state(self.settings, self.color if color is None else color)
+            controls.set_state(self.settings, self.color if color is None else color, self.target_elo)
 
     def change_settings(self, changes: dict) -> None:
-        """Arrows, style or opening changed in the live controls: use it right away."""
-        self.settings = replace(self.settings, **changes).validated()
+        """Arrows, Elo, style or opening changed in the live controls: use it right away."""
+        self.target_elo = changes.get("target_elo", self.target_elo)
+        self.settings = replace(self.settings, **{k: v for k, v in changes.items()
+                                                  if k != "target_elo"}).validated()
+        if self.board is not None:
+            self._ask_maia(self.board)
         self._refresh_controls()
-        if self._shown is not None:
-            self.insight = self._build_insight(*self._shown)
+        self._rebuild_insight()
         self._apply_visibility()
         self._schedule_render()
         self._debug("Changed: " + ", ".join(f"{k} = {v if v != '' else 'any'}" for k, v in changes.items()))
-        self.settings_changed.emit(self.settings)
+        self.settings_changed.emit(self.settings, self.target_elo)
 
     def _build_insight(self, board: chess.Board, result: AnalysisResult) -> Insight:
-        """Style and openings only steer your own moves."""
-        self._shown = (board, result)
+        """Elo, style and openings only steer your own moves."""
+        self._shown = (board.copy(), result)          # the live board moves on
+        self._refresh_mate(board, result)
         if board.turn != self.color:
             return build_insight(board, result, self.target_accuracy)
         s = self.settings
         book = repertoire.book_move(board, [getattr(s, slot) for slot in repertoire.SLOTS])
-        return build_insight(board, result, self.target_accuracy, s.style, book)
+        net = net_for(self.target_elo) if self.maia is not None else 0
+        return build_insight(board, result, self.target_accuracy, s.style, book, elo=net,
+                             human=self.human.get((position_key(board), net)))
+
+    # ------------------------------------------------------------ moves typical for your rating
+    def _ensure_maia(self) -> bool:
+        if self.maia is None and not self._maia_failed:
+            folder = find_maia()
+            if folder is None:
+                self._maia_failed = True
+                self._debug("Maia not found: suggestions follow your accuracy target instead of your Elo "
+                            "(see assets/engine/README.md)")
+                return False
+            self.maia = MaiaThread(str(folder / "lc0.exe"), folder)
+            self.maia.human_moves.connect(self._on_human_moves)
+            self.maia.failed.connect(self._on_maia_failed)
+            self.maia.start()
+        return self.maia is not None
+
+    def _ask_maia(self, board: chess.Board) -> None:
+        if board.turn != self.color or not self._ensure_maia():
+            return
+        net = net_for(self.target_elo)
+        if (position_key(board), net) not in self.human:
+            self.maia.submit(MaiaJob(board.copy(), net))
+
+    def _on_human_moves(self, moves: HumanMoves) -> None:
+        self.human[(moves.key, moves.net)] = moves.share
+        self._rebuild_insight()
+
+    def _on_maia_failed(self, message: str) -> None:
+        log.warning("Maia failed: %s", message)
+        self._debug(f"Maia error: {message}. Suggestions follow your accuracy target instead")
+        self._maia_failed = True
+        self._drop_maia()
+        self._rebuild_insight()
+
+    def _drop_maia(self) -> None:
+        if self.maia is not None:
+            maia, self.maia = self.maia, None
+            maia.human_moves.disconnect()
+            maia.failed.disconnect()
+            maia.shutdown(3000)
+
+    def _rebuild_insight(self) -> None:
+        # Maia often answers before the engine: never bring back the previous position's insight.
+        if self._shown is not None and self.board is not None \
+                and position_key(self._shown[0]) == position_key(self.board):
+            self.insight = self._build_insight(*self._shown)
+            self._update_arrows()
+            self._schedule_render()
 
     def _new_game(self) -> None:
         self._prev = None
@@ -1120,6 +1279,8 @@ class ScreenPracticePage(QWidget):
         self.moves_seen.clear()
         self.judgements.clear()
         self.results.clear()
+        self.human.clear()
+        self._drop_mate()
         self.clock.reset()
         self.last_think = ""
         self._turn_key = ""
@@ -1211,6 +1372,7 @@ class ScreenPracticePage(QWidget):
         if self._live_board is not None and position_key(self._live_board) == key and self._analysis_kind:
             self._schedule_render()       # same position: the running search keeps going
             return
+        self._ask_maia(board)
         if not self._ensure_analyzer():
             self.status.setText(f"Engine error: {self._engine_error or 'restarting…'}")
             self._schedule_render()
@@ -1319,6 +1481,9 @@ class ScreenPracticePage(QWidget):
     # ------------------------------------------------------------ arrows + panels
     def _update_arrows(self) -> None:
         insight = self.insight
+        if self.show_premoves and self.mate is not None:
+            self._set_arrows([] if self.overlays_hidden else plan_arrows(self.mate, self._premoves_followed()))
+            return
         show = (self.settings.show_arrows and insight is not None and not self.overlays_hidden
                 and (insight.turn == self.color or self.settings.arrows_on_opponent_turn))
         self._set_arrows(arrows_for(insight, arrow_switches(self.settings)) if show else [])
@@ -1401,6 +1566,7 @@ class ScreenPracticePage(QWidget):
             self.hotkey.stop()
             self.hotkey = None
         self._drop_engine()
+        self._drop_maia()
         self._set_arrows([])
         self.board = None
         self.show()

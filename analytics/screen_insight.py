@@ -13,7 +13,7 @@ import chess
 
 from analytics.accuracy import move_accuracy, target_win_loss
 from analytics.classify import MoveJudgement, Quality, is_sacrifice, line_win, quality_from_loss
-from analytics.style import BALANCED, get_style, pick
+from analytics.style import BALANCED, get_style, pick, pick_human
 from engine.types import AnalysisResult, Line
 
 # Arrow / label colours. Recommended has its own colour on top of the grade colours.
@@ -62,17 +62,25 @@ class Insight:
     target_accuracy: float
     target_loss: float
     per_grade: dict[Quality, MoveInfo] = field(default_factory=dict)
-    source: str = "accuracy"      # what picked the recommended move: accuracy | style | opening
+    source: str = "accuracy"      # what picked the recommended move: accuracy | elo | style | opening
     source_name: str = ""         # the style's or opening's name
     source_why: str = ""          # what the style liked about the move
+    elo: int = 0                  # rating the human moves are for (0 = Maia not available)
+    human: tuple[tuple[str, float], ...] = ()      # (SAN, share of players), most popular first
 
     @property
     def recommended_title(self) -> str:
         if self.source == "opening":
             return f"Your opening: {self.source_name}"
+        if self.source == "elo":
+            return f"Natural move at {self.elo} Elo"
         if self.source == "style":
-            return f"{self.source_name} move"
+            return f"{self.source_name} move" + (f" at {self.elo} Elo" if self.elo else "")
         return f"Recommended for your {self.target_accuracy:.0f}%"
+
+    def share_of(self, san: str) -> float:
+        """How many players of your rating play this move here (0..1)."""
+        return dict(self.human).get(san, 0.0)
 
     @property
     def best(self) -> MoveInfo | None:
@@ -101,8 +109,10 @@ def white_pov(line: Line, turn: chess.Color) -> str:
 
 
 def build_insight(board: chess.Board, result: AnalysisResult, target_accuracy: float,
-                  style: str = BALANCED, book: tuple[chess.Move, str] | None = None) -> Insight:
-    """``book`` is (move, opening name) when a chosen opening covers this position."""
+                  style: str = BALANCED, book: tuple[chess.Move, str] | None = None, *,
+                  elo: int = 0, human: dict[chess.Move, float] | None = None) -> Insight:
+    """``book`` is (move, opening name) when a chosen opening covers this position. ``human``
+    is how often players rated ``elo`` play each move; ``elo`` without it = still on its way."""
     lines = result.lines
     target = target_win_loss(target_accuracy)
     if not lines:
@@ -121,6 +131,12 @@ def build_insight(board: chess.Board, result: AnalysisResult, target_accuracy: f
         rec_idx, source, name = book_idx, "opening", book[1]
     elif book and not result.final:
         rec_idx, source, name = None, "opening", book[1]      # not scored yet: don't flash another move
+    elif elo and human is None:
+        rec_idx, source, name = None, "elo", f"{elo} Elo"
+    elif human:
+        chosen = get_style(style)
+        rec_idx, why = pick_human(board, chosen, [(m.line, m.win_loss) for m in moves], target, human)
+        source, name = ("elo", f"{elo} Elo") if style == BALANCED else ("style", chosen.name)
     elif style != BALANCED:
         chosen = get_style(style)
         rec_idx, why = pick(board, chosen, [(m.line, m.win_loss) for m in moves], target)
@@ -136,7 +152,9 @@ def build_insight(board: chess.Board, result: AnalysisResult, target_accuracy: f
         per_grade.setdefault(info.quality, info)
     return Insight(board.fen(), board.turn, result.depth, result.nodes, result.seconds,
                    result.final, tuple(moves), None if rec_idx is None else moves[rec_idx],
-                   target_accuracy, target, per_grade, source, name, why)
+                   target_accuracy, target, per_grade, source, name, why, elo if human else 0,
+                   tuple((board.san(m), p) for m, p in sorted((human or {}).items(), key=lambda kv: -kv[1])[:8]
+                         if board.is_legal(m)))
 
 
 @dataclass(frozen=True)
@@ -145,6 +163,7 @@ class Arrow:
     color: str
     kind: object                  # Quality or RECOMMENDED
     width: float                  # relative to the square size
+    label: str = ""               # short text in a dot on the arrow, e.g. its order
 
 
 def arrows_for(insight: Insight, enabled: dict) -> list[Arrow]:

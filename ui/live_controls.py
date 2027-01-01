@@ -10,10 +10,12 @@ from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QPus
                                QVBoxLayout, QWidget)
 
 from analytics.classify import Quality
+from analytics.premove import PREMOVE_COLOR, MatePlan
 from analytics.screen_insight import COLORS, RECOMMENDED
 from analytics.style import STYLES, get_style
 from core import repertoire
 from core.settings import OverlaySettings
+from engine.maia import NETS, net_for
 
 ARROW_CHIPS = (("arrow_recommended", RECOMMENDED, "Your move"), ("arrow_best", Quality.BEST, "Best"),
                ("arrow_excellent", Quality.EXCELLENT, "Excellent"), ("arrow_good", Quality.GOOD, "Good"),
@@ -41,7 +43,8 @@ class _Picker(QComboBox):
 
 
 class LiveControls(QWidget):
-    changed = Signal(dict)            # {OverlaySettings field: new value}
+    changed = Signal(dict)            # {OverlaySettings field or "target_elo": new value}
+    premoves_requested = Signal()     # the "Mate in N" pop-up was clicked
     reset_requested = Signal()
     turn_requested = Signal()
 
@@ -52,6 +55,21 @@ class LiveControls(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(5)
+
+        self.mate_btn = QPushButton()          # pops up when there is a forced mate
+        self.mate_btn.setCursor(Qt.PointingHandCursor)
+        self.mate_btn.setStyleSheet(
+            f"QPushButton{{background:{PREMOVE_COLOR}; color:#101410; border:0; border-radius:6px;"
+            " padding:9px; font-size:13pt; font-weight:700}"
+            "QPushButton:focus{border:2px solid #ffffff}")
+        self.mate_btn.clicked.connect(self.premoves_requested)
+        self.mate_text = QLabel()
+        self.mate_text.setWordWrap(True)
+        self.mate_text.setStyleSheet(f"color:#f1f4f7; font-size:11pt; padding:4px 6px;"
+                                     f" border-left:4px solid {PREMOVE_COLOR}")
+        layout.addWidget(self.mate_btn)
+        layout.addWidget(self.mate_text)
+        self.set_mate(None, False)
 
         grid = QGridLayout()
         grid.setSpacing(4)
@@ -91,13 +109,19 @@ class LiveControls(QWidget):
         pickers.setColumnStretch(1, 1)
         self.combos: dict[str, QComboBox] = {}
         self.labels: dict[str, QLabel] = {}
+        self._add_picker(pickers, "target_elo", "Your Elo",
+                         [(f"{n}" + (" or lower" if n == NETS[0] else " or higher" if n == NETS[-1] else ""), n)
+                          for n in NETS])
+        self.combos["target_elo"].setToolTip(
+            "Suggestions follow what real players of this rating play (Lichess ratings, which usually "
+            "run higher than Chess.com's). Suggestions feel too weak? Pick a higher number.")
         self._add_picker(pickers, "style", "Playing style",
                          [(f"{s.name}: {s.summary}", s.key) for s in STYLES])
         for slot, title in repertoire.SLOTS.items():
             self._add_picker(pickers, slot, title, [("Any opening", repertoire.ANY)]
                              + [(f"{o.name} ({o.kind})", o.key) for o in repertoire.for_slot(slot)])
         layout.addLayout(pickers)
-        self.set_state(OverlaySettings(), chess.WHITE)
+        self.set_state(OverlaySettings(), chess.WHITE, 1500)
 
     def _add_picker(self, grid: QGridLayout, name: str, title: str, items) -> None:
         label, combo = QLabel(title), _Picker()
@@ -112,26 +136,35 @@ class LiveControls(QWidget):
         grid.addWidget(combo, row, 1)
         self.labels[name], self.combos[name] = label, combo
 
-    def set_state(self, s: OverlaySettings, color: chess.Color) -> None:
+    def set_mate(self, plan: MatePlan | None, shown: bool, note: str = "") -> None:
+        """Pop up "Mate in N"; ``shown`` = its arrows and steps are switched on."""
+        self.mate_btn.setVisible(plan is not None)
+        self.mate_text.setVisible(plan is not None and shown)
+        if plan is not None:
+            self.mate_btn.setText(f"♛ Mate in {plan.mate_in}  ·  {'hide' if shown else 'show'} premoves")
+            self.mate_text.setText(" ".join(t for t in (note, plan.describe()) if t))
+
+    def set_state(self, s: OverlaySettings, color: chess.Color, elo: int) -> None:
         """Show the current settings (signals only fire for clicks, so this never echoes)."""
         self.color = color
         for name, chip in self.chips.items():
             chip.setChecked(getattr(s, name))
             chip.setEnabled(name == "show_arrows" or s.show_arrows)
         for name, combo in self.combos.items():
-            combo.setCurrentIndex(max(0, combo.findData(getattr(s, name))))
+            value = net_for(elo) if name == "target_elo" else getattr(s, name)
+            combo.setCurrentIndex(max(0, combo.findData(value)))
         slots = [n for n in repertoire.SLOTS if (n == repertoire.WHITE) == (color == chess.WHITE)]
         chosen = [o.name for n in slots for o in repertoire.for_slot(n) if o.key == getattr(s, n)]
-        self._summary = f"{get_style(s.style).name} · {' / '.join(chosen) or 'Any opening'}"
+        self._summary = f"{net_for(elo)} Elo · {get_style(s.style).name} · {' / '.join(chosen) or 'Any opening'}"
         self._refresh_rows()
 
     def _refresh_rows(self, *_args) -> None:
         """Compact: pickers only when unfolded, and only the openings for the side you play."""
         is_open = not self.compact or self.more_btn.isChecked()
         self.more_btn.setText(f"{self._summary}  {'▴' if is_open else '▾'}")
-        self.more_btn.setToolTip("Playing style and openings: " + self._summary)
+        self.more_btn.setToolTip("Your Elo, playing style and openings: " + self._summary)
         for name, combo in self.combos.items():
-            mine = name == "style" or (name == repertoire.WHITE) == (self.color == chess.WHITE)
+            mine = name not in repertoire.SLOTS or (name == repertoire.WHITE) == (self.color == chess.WHITE)
             show = is_open and (mine or not self.compact)
             combo.setVisible(show)
             self.labels[name].setVisible(show)

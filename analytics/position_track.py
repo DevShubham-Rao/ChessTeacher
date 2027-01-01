@@ -66,3 +66,97 @@ def turn_from_marks(board: chess.Board, marked: set[chess.Square]) -> chess.Colo
     if len(colors) != 1:
         return None
     return not colors.pop()
+
+
+# ------------------------------------------------------------------ premoves
+def _slide(pieces: dict[chess.Square, chess.Piece], move: chess.Move) -> dict[chess.Square, chess.Piece]:
+    """The placement a site shows after a premove: the piece simply jumps there."""
+    out = dict(pieces)
+    piece = out.pop(move.from_square, None)
+    if piece is None:
+        return out
+    out[move.to_square] = chess.Piece(move.promotion, piece.color) if move.promotion else piece
+    step = chess.square_file(move.to_square) - chess.square_file(move.from_square)
+    if piece.piece_type == chess.KING and abs(step) == 2:             # castling
+        rank = chess.square_rank(move.from_square)
+        rook = out.pop(chess.square(7 if step > 0 else 0, rank), None)
+        if rook is not None:
+            out[chess.square(5 if step > 0 else 3, rank)] = rook
+    return out
+
+
+def placement(board: chess.Board, premoves=()) -> str:
+    """Board FEN as it looks on screen while ``premoves`` are waiting."""
+    pieces = board.piece_map()
+    for move in premoves:
+        pieces = _slide(pieces, move)
+    shown = chess.Board(None)
+    shown.set_piece_map(pieces)
+    return shown.board_fen()
+
+
+def _could_move(piece: chess.Piece, a: chess.Square, b: chess.Square) -> bool:
+    """Could this piece ever go from a to b (ignoring what stands in between)?"""
+    if piece.piece_type == chess.PAWN:
+        up = 1 if piece.color == chess.WHITE else -1
+        rank, ranks = chess.square_rank(a), chess.square_rank(b) - chess.square_rank(a)
+        files = abs(chess.square_file(b) - chess.square_file(a))
+        return ranks == up and files <= 1 or (ranks == 2 * up and not files and rank == (1 if up == 1 else 6))
+    empty = chess.Board(None)
+    empty.set_piece_at(a, piece)
+    if b in empty.attacks(a):
+        return True
+    return (piece.piece_type == chess.KING and a in (chess.E1, chess.E8)
+            and abs(b - a) == 2 and chess.square_rank(a) == chess.square_rank(b))
+
+
+def find_premoves(board: chess.Board, target_fen: str, color: chess.Color,
+                  plan: tuple[chess.Move, ...] = ()) -> list[chess.Move] | None:
+    """Premoves of ``color`` that explain ``target_fen`` while the other side is still to
+    move: the start of the suggested ``plan``, or any one or two of your pieces having moved."""
+    for n in range(len(plan), 0, -1):
+        if placement(board, plan[:n]) == target_fen:
+            return list(plan[:n])
+    target = chess.Board(None)
+    target.set_board_fen(target_fen)
+    goal, now = target.piece_map(), board.piece_map()
+    diff = _diff(board, goal)
+    left = [s for s in diff if s in now and now[s].color == color and s not in goal]
+    arrived = [s for s in diff if s in goal and goal[s].color == color]
+    if not 1 <= len(left) <= 2 or len(left) != len(arrived) or len(left) + len(arrived) != len(diff):
+        return None
+    options = {a: [chess.Move(a, b, goal[b].piece_type if goal[b].piece_type != now[a].piece_type else None)
+                   for b in arrived if _could_move(now[a], a, b)
+                   and (goal[b] == now[a] or now[a].piece_type == chess.PAWN
+                        and chess.square_rank(b) in (0, 7) and goal[b].piece_type != chess.KING)]
+               for a in left}
+    lines = [[m] for a in left for m in options[a]]            # one piece, or castling
+    if len(left) == 2:
+        lines += [[m, k] for m in options[left[0]] for k in options[left[1]] if m.to_square != k.to_square]
+    return next((line for line in lines if placement(board, line) == target_fen), None)
+
+
+def resolve_premoves(board: chess.Board, premoves: list[chess.Move], target_fen: str,
+                     budget: int = 4000) -> tuple[list[chess.Move], list[chess.Move]] | None:
+    """The opponent replied and the site played your waiting premove at once: (moves played,
+    premoves still waiting) explaining ``target_fen``, or None."""
+    level = [(board, [], list(premoves))]
+    while level:
+        following = []
+        for before, played, queue in level:
+            for reply in before.legal_moves:
+                budget -= 1
+                if budget < 0:
+                    return None
+                after = before.copy(stack=False)
+                after.push(reply)
+                if not queue or not after.is_legal(queue[0]):
+                    continue                                 # cancelled by the site: a normal single move
+                after.push(queue[0])
+                moves, rest = played + [reply, queue[0]], queue[1:]
+                if placement(after, rest) == target_fen:
+                    return moves, rest
+                if rest:
+                    following.append((after, moves, rest))
+        level = following
+    return None

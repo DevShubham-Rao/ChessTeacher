@@ -306,8 +306,8 @@ class SetupScreen(QWidget):
         extra.addStretch(1)
         card.body.addLayout(extra)
         card.body.addWidget(_hint(
-            "The recommended move is the one whose loss best matches your target accuracy "
-            "(Your Benchmarks). Arrows stay on the board wherever the info panel is shown. "
+            "The recommended move is one that players at your Target Elo really play, and your target "
+            "accuracy limits how much it may give up (Your Benchmarks). Arrows stay on the board wherever the info panel is shown. "
             "The move timer budgets each move from the position (trades instant, closed "
             "positions longest) and the Time control above; your clock is estimated from "
             "your detected moves. Pick the big display's area from the Screen Practice page. "
