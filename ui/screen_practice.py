@@ -27,7 +27,7 @@ from ui.board_vision import (PieceLibrary, highlighted_squares, read_squares, sc
 from ui.screen_debug import (CONFIDENT_ERROR, DetectionOverlay, TestBoardWindow, annotate_scan,
                              debug_dir, inspect_capture, render_board_image, timestamp)
 from analytics.move_explain import judgement_text
-from analytics.position_track import (find_moves, find_premoves, movers, placement, resolve_premoves,
+from analytics.position_track import (find_move_and_premoves, find_moves, find_premoves, movers, placement, resolve_premoves,
                                       turn_from_marks)
 from analytics.premove import MatePlan, advance, mate_plan, plan_arrows
 from ui.hotkey import GlobalHotkey
@@ -892,6 +892,9 @@ class ScreenPracticePage(QWidget):
                 self._unmatched = ""
                 self._play_moves(moves)
                 note = "Move detected" if len(moves) == 1 else f"{len(moves)} moves detected"
+            elif self._scan_move_and_premoves(scanned):
+                self._unmatched = ""
+                note = self._premove_note()
             elif scanned.board_fen() == START_BOARD_FEN:
                 self._unmatched = ""
                 self._new_game()
@@ -956,12 +959,31 @@ class ScreenPracticePage(QWidget):
         if self.board.turn == self.color or not self._turn_known or fen == self.board.board_fen():
             return ""
         plan = tuple(s.move for s in self.mate.steps) if self.mate and not self.mate.play else ()
-        found = find_premoves(self.board, fen, self.color, plan)
+        found = find_premoves(self.board, fen, self.color, plan, tuple(self.premoves))
         if not found:
             return ""
         self._set_premoves(found)
         self._debug(f"Premove seen: {' '.join(m.uci() for m in found)}")
         return self._premove_note()
+
+    def _scan_move_and_premoves(self, scanned: chess.Board) -> bool:
+        """You played your move and premoved the next one between two scans."""
+        fen = scanned.board_fen()
+        if self.board.turn != self.color:
+            return False
+        found = None
+        if self.mate and self.mate.play:
+            after = self.board.copy(stack=False)
+            after.push(self.mate.play)
+            premoves = find_premoves(after, fen, self.color, tuple(s.move for s in self.mate.steps))
+            found = (self.mate.play, premoves) if premoves else None
+        if found is None and self._turn_known and fen == self._unmatched:       # seen twice: not mid-animation
+            found = find_move_and_premoves(self.board, fen, self.color)
+        if found is None:
+            return False
+        self._play_moves([found[0]])
+        self._set_premoves(found[1])
+        return True
 
     def _premove_note(self) -> str:
         names = []
@@ -1369,10 +1391,10 @@ class ScreenPracticePage(QWidget):
             return
         key = position_key(board)
         self._start_turn(board)
+        self._ask_maia(board)
         if self._live_board is not None and position_key(self._live_board) == key and self._analysis_kind:
             self._schedule_render()       # same position: the running search keeps going
             return
-        self._ask_maia(board)
         if not self._ensure_analyzer():
             self.status.setText(f"Engine error: {self._engine_error or 'restarting…'}")
             self._schedule_render()

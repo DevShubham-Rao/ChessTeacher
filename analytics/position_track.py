@@ -111,12 +111,20 @@ def _could_move(piece: chess.Piece, a: chess.Square, b: chess.Square) -> bool:
 
 
 def find_premoves(board: chess.Board, target_fen: str, color: chess.Color,
-                  plan: tuple[chess.Move, ...] = ()) -> list[chess.Move] | None:
+                  plan: tuple[chess.Move, ...] = (), waiting: tuple[chess.Move, ...] = ()) -> list[chess.Move] | None:
     """Premoves of ``color`` that explain ``target_fen`` while the other side is still to
-    move: the start of the suggested ``plan``, or any one or two of your pieces having moved."""
+    move: the start of the suggested ``plan``, or any one or two of your pieces having moved
+    after the ones already ``waiting`` (kept in front, in the order they were entered)."""
     for n in range(len(plan), 0, -1):
         if placement(board, plan[:n]) == target_fen:
             return list(plan[:n])
+    if waiting:
+        shown = chess.Board(None)
+        shown.set_board_fen(placement(board, waiting))
+        more = find_premoves(shown, target_fen, color)
+        return [*waiting, *more] if more else None
+    # shortcut: two new premoves in one scan come back in square order, and one piece premoved
+    # twice in one scan isn't recognized; scan faster than every 500 ms if that matters.
     target = chess.Board(None)
     target.set_board_fen(target_fen)
     goal, now = target.piece_map(), board.piece_map()
@@ -134,6 +142,18 @@ def find_premoves(board: chess.Board, target_fen: str, color: chess.Color,
     if len(left) == 2:
         lines += [[m, k] for m in options[left[0]] for k in options[left[1]] if m.to_square != k.to_square]
     return next((line for line in lines if placement(board, line) == target_fen), None)
+
+
+def find_move_and_premoves(board: chess.Board, target_fen: str,
+                           color: chess.Color) -> tuple[chess.Move, list[chess.Move]] | None:
+    """Your move and a premove right after it, both new since the last scan."""
+    for move in board.legal_moves:
+        after = board.copy(stack=False)
+        after.push(move)
+        premoves = find_premoves(after, target_fen, color)
+        if premoves:
+            return move, premoves
+    return None
 
 
 def resolve_premoves(board: chess.Board, premoves: list[chess.Move], target_fen: str,

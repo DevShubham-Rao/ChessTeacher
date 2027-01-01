@@ -183,6 +183,56 @@ def test_cancelled_by_the_opponent_then_followed_normally(page):  # noqa: F811
     assert p.board.fen() == board.fen() and p.premoves == []
 
 
+def test_move_and_premove_in_the_same_scan(page):  # noqa: F811
+    p = page(LADDER)
+    p.insight = p._build_insight(p.board, mate_result(p.board, "b1b7 h8g8 a2a8", 2, [("g1f2", 900)]))
+    real = LADDER.copy()
+    real.push_uci("b1b7")
+    scan(p, real, [M("a2a8")])
+    assert p.board.fen() == real.fen() and p.premoves == [M("a2a8")] and p.mate.mate_in == 1
+
+
+def test_any_move_and_premove_in_the_same_scan(page):  # noqa: F811
+    board = chess.Board()
+    p = page(board)
+    board.push_san("e4")
+    scan(p, board, [M("g1f3")])
+    scan(p, board, [M("g1f3")])                                       # accepted once it has settled
+    assert p.board.turn == chess.BLACK and len(p.board.move_stack) == 1 and len(p.premoves) == 1
+    board.push_san("e5")
+    board.push_san("Nf3")
+    scan(p, board)
+    assert p.board.board_fen() == board.board_fen() and p.board.turn == chess.BLACK and p.premoves == []
+
+
+@pytest.mark.parametrize("premoves", [
+    ["g1f3", "b1c3", "a2a3"],            # entered one by one, not in square order
+    ["g1f3", "f3g5", "g5f7"],            # the same piece again and again
+])
+def test_premoves_added_one_by_one_keep_their_order(page, premoves):  # noqa: F811
+    board = chess.Board()
+    p = page(board)
+    board.push_san("e4")
+    scan(p, board)
+    queue = [M(u) for u in premoves]
+    for n in range(1, 4):
+        scan(p, board, queue[:n])
+        assert p.premoves == queue[:n] and p.board.fen() == board.fen()
+    for reply in ("a7a6", "a6a5"):                                    # one premove runs, the rest wait
+        board.push_uci(reply)
+        board.push(queue.pop(0))
+        scan(p, board, queue)
+        assert p.board.move_stack == board.move_stack and p.premoves == queue
+
+
+def test_switching_sides_asks_maia_again(page):  # noqa: F811
+    p = page(CHOICE)
+    asked = []
+    p._ask_maia = lambda board: asked.append(board.fen())
+    p._scan()
+    assert asked                                                      # also while a search is running
+
+
 def test_maia_answer_never_brings_back_the_previous_position(page):  # noqa: F811
     p = page(CHOICE)
     p.insight = p._build_insight(p.board, _result(CHOICE, CHOICE_LINES))
