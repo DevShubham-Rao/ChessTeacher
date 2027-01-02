@@ -1,8 +1,7 @@
 """Time-management coaching: per-move time budgets, live cues, post-move verdicts.
 
-Budget: the clock divided over the moves likely left, plus most of the
-increment, scaled by complexity (routine 0.35x, normal 1x, critical 2.2x).
-Untimed games use fixed reference budgets.
+Budget: what real players typically spend on a routine, normal or critical move
+at this time control (analytics.think_time).
 
 Verdicts (player moves only):
   impulsive   — critical position, < 30% of budget (and under 8 s)
@@ -17,10 +16,10 @@ from dataclasses import dataclass
 from enum import Enum
 
 from analytics.complexity import Complexity, Level
+from analytics.think_time import ThinkKind, typical_ms
 from core.settings import TimeControl
 
-UNTIMED_BUDGET_MS = {Level.LOW: 5_000, Level.MEDIUM: 20_000, Level.HIGH: 45_000}
-LEVEL_FACTOR = {Level.LOW: 0.35, Level.MEDIUM: 1.0, Level.HIGH: 2.2}
+LEVEL_KIND = {Level.LOW: ThinkKind.QUIET, Level.MEDIUM: ThinkKind.NORMAL, Level.HIGH: ThinkKind.CRITICAL}
 
 
 class CueKind(str, Enum):
@@ -44,13 +43,8 @@ def is_time_trouble(tc: TimeControl, remaining_ms: int | None) -> bool:
 
 
 def move_budget_ms(tc: TimeControl, remaining_ms: int | None, moves_played: int,
-                   level: Level) -> int:
-    if tc.untimed or remaining_ms is None:
-        return UNTIMED_BUDGET_MS[level]
-    moves_left = max(18, 40 - moves_played)
-    base = remaining_ms / moves_left + tc.increment_ms * 0.8
-    budget = base * LEVEL_FACTOR[level]
-    return int(max(500, min(budget, remaining_ms * 0.25)))
+                   level: Level, elo: int = 1500) -> int:
+    return int(typical_ms(tc, remaining_ms, moves_played + 1, 32, elo, LEVEL_KIND[level]))
 
 
 def base_cue(c: Complexity) -> PacingCue:

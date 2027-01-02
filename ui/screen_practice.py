@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from dataclasses import replace
 
@@ -29,7 +30,7 @@ from ui.screen_debug import (CONFIDENT_ERROR, DetectionOverlay, TestBoardWindow,
 from analytics.move_explain import judgement_text
 from analytics.position_track import (find_move_and_premoves, find_moves, find_premoves, movers, placement, resolve_premoves,
                                       turn_from_marks)
-from analytics.premove import MatePlan, advance, mate_plan, plan_arrows
+from analytics.premove import NODE_BUDGET, MatePlan, advance, forced_mates, mate_plan, plan_arrows
 from ui.hotkey import GlobalHotkey
 from ui.live_controls import LiveControls
 from ui.screen_overlay import (BoardArrowOverlay, BoardStatusFrame, HudData, HudWindow, InfoPanel,
@@ -141,6 +142,7 @@ class BoardPicker(QWidget):
 class ScreenPracticePage(QWidget):
     """Screen practice page. Start launches a board picker and a separate overlay."""
     back_requested = Signal()
+    _mate_found = Signal(str, object)             # position key, MatePlan or None (from the search thread)
     settings_changed = Signal(object, int)        # OverlaySettings, target Elo: changed during a game
 
     def __init__(self, engine: EngineSettings, color: chess.Color, parent=None, *,
@@ -156,10 +158,14 @@ class ScreenPracticePage(QWidget):
         self.maia: MaiaThread | None = None
         self._maia_failed = False
         self.human: dict[tuple[str, int], dict[chess.Move, float]] = {}    # (position key, rating)
-        # Forced mate for you, its premoves, and the premoves seen waiting on the board.
+        # A mate you can premove for certain, its arrows while switched on, and the premoves
+        # seen waiting on the board. The search runs on its own thread.
         self.mate: MatePlan | None = None
         self._mate_key = ""
-        self.show_premoves = False
+        self.mate_arrows: list | None = None
+        self._mate_asked: tuple = ()
+        self._mate_budget = [0]
+        self._mate_found.connect(self._on_mate_found)
         self.premoves: list[chess.Move] = []
         self.settings = (overlay or OverlaySettings()).validated()
         self.time_control = time_control or TimeControl()
@@ -737,10 +743,11 @@ class ScreenPracticePage(QWidget):
         """Show each overlay window if it is switched on and nothing hides them all."""
         shown = not self.overlays_hidden
         on_board = shown and self.board_rect is not None
-        self.arrow_overlay.setVisible(on_board and (self.settings.show_arrows or self.show_premoves))
-        self.status_frame.setVisible(on_board and self.settings.show_status_frame)
+        mate_only = self.mate_arrows is not None
+        self.arrow_overlay.setVisible(on_board and (self.settings.show_arrows or mate_only))
+        self.status_frame.setVisible(on_board and self.settings.show_status_frame and not mate_only)
         self.overlay.setVisible(on_board and self._side_on)
-        if shown and self._hud_on and self.hud_rect is not None:
+        if shown and self._hud_on and self.hud_rect is not None and not mate_only:
             if self.hud.geometry() != self.hud_rect:
                 self.hud.setGeometry(self.hud_rect)
             self.hud.show()
@@ -800,8 +807,7 @@ class ScreenPracticePage(QWidget):
         if self._plan_locked or position_key(board) != self._turn_key:
             return
         new = plan_think_time(board, result, self.engine_settings.multipv, self.time_control,
-                              self.clock.remaining_ms, max(0, board.fullmove_number - 1),
-                              self._turn_last_move)
+                              self.clock.remaining_ms, self._turn_last_move, self.target_elo)
         if new is not None:
             self.think_plan = new
             self._plan_locked = lock          # keep the target steady once the first search is done
@@ -958,7 +964,7 @@ class ScreenPracticePage(QWidget):
                 return self._premove_note() if waiting else "Your premove was played"
         if self.board.turn == self.color or not self._turn_known or fen == self.board.board_fen():
             return ""
-        plan = tuple(s.move for s in self.mate.steps) if self.mate and not self.mate.play else ()
+        plan = self.mate.moves if self.mate and not self.mate.your_turn else ()
         found = find_premoves(self.board, fen, self.color, plan, tuple(self.premoves))
         if not found:
             return ""
@@ -975,7 +981,7 @@ class ScreenPracticePage(QWidget):
         if self.mate and self.mate.play:
             after = self.board.copy(stack=False)
             after.push(self.mate.play)
-            premoves = find_premoves(after, fen, self.color, tuple(s.move for s in self.mate.steps))
+            premoves = find_premoves(after, fen, self.color, self.mate.premoves)
             found = (self.mate.play, premoves) if premoves else None
         if found is None and self._turn_known and fen == self._unmatched:       # seen twice: not mid-animation
             found = find_move_and_premoves(self.board, fen, self.color)
@@ -1008,6 +1014,8 @@ class ScreenPracticePage(QWidget):
             self.board = self.board.copy()
             self.board.push(move)
         self._mate_key = position_key(self.board)
+        if self.mate is None and not self.board.is_checkmate():
+            self.mate_arrows = None              # you left the plan: its arrows would be wrong now
         self._show_mate()
         self._turn_known = True
         self._turn_how = ""
@@ -1042,43 +1050,60 @@ class ScreenPracticePage(QWidget):
             self._debug(f"Re-synced: {side} to move ({how})")
 
     def _drop_mate(self) -> None:
-        self.mate, self._mate_key, self.premoves, self.show_premoves = None, "", [], False
+        self._mate_budget[0] = 0                 # stop a running search
+        self.mate, self._mate_key, self._mate_asked = None, "", ()
+        self.premoves, self.mate_arrows = [], None
         self._show_mate()
 
     def _refresh_mate(self, board: chess.Board, result: AnalysisResult) -> None:
-        """Is there a forced mate for you in this position?"""
+        """Look for a mate you can premove for certain in this position (in the background)."""
         key = position_key(board)
-        new = mate_plan(board, result.best, self.color)
-        old = self.mate if self._mate_key == key else None
-        if old is not None and (not result.final if new is None else
-                                (old.sure, len(old.steps)) >= (new.sure, len(new.steps))
-                                and old.mate_in <= new.mate_in):
-            new = old                     # as good: keep the premoves you were already shown
-        if new is None:
-            self.show_premoves = False
-        if (new, key) != (self.mate, self._mate_key):
-            self.mate, self._mate_key = new, key
-            self._show_mate()
+        if self._mate_key == key and self.mate is not None:
+            return                               # proven: no later search can change it
+        mates = forced_mates(board, result.lines, self.color)
+        if not mates:
+            if result.final and self._mate_key != key:
+                self._on_mate_found(key, None)
+            return
+        asked = (key, frozenset(line.move for line in mates))
+        if self._mate_asked == asked or (self._mate_asked[:1] == (key,) and not result.final):
+            return
+        self._mate_asked = asked
+        self._mate_budget[0] = 0                 # the previous search is out of date
+        budget = self._mate_budget = [NODE_BUDGET]
+        board, me = board.copy(stack=False), self.color
+        threading.Thread(target=lambda: self._mate_found.emit(key, mate_plan(board, result.lines, me, budget)),
+                         daemon=True).start()
+
+    def _on_mate_found(self, key: str, plan: MatePlan | None) -> None:
+        if self.board is None or position_key(self.board) != key or (self._mate_key == key and self.mate):
+            return
+        if plan is None and self._mate_key == key:
+            return
+        self.mate, self._mate_key = plan, key
+        if self.mate_arrows is not None:         # the position was read again: same mate, or switch off
+            self.mate_arrows = plan_arrows(plan) if plan else None
+        self._show_mate()
 
     def toggle_premoves(self) -> None:
-        """The "Mate in N" pop-up was clicked."""
-        self.show_premoves = self.mate is not None and not self.show_premoves
+        """The "Mate in N" pop-up was clicked: its arrows stay until it is clicked again."""
+        self.mate_arrows = plan_arrows(self.mate) if self.mate and self.mate_arrows is None else None
         self._show_mate()
 
     def _premoves_followed(self) -> int:
         """How many of the suggested premoves are already waiting on the board."""
-        steps = [s.move for s in self.mate.steps] if self.mate and not self.mate.play else []
         n = len(self.premoves)
-        return n if n and steps[:n] == self.premoves else 0
+        return n if n and self.mate and list(self.mate.premoves[:n]) == self.premoves else 0
 
     def _show_mate(self) -> None:
         note = ""
-        if self.premoves:
+        if self.premoves and self.mate:
             done = self._premoves_followed()
-            note = (f"✓ Premove {done} of {len(self.mate.steps)} set." if done else
-                    "You set a different premove." if self.mate else "")
+            note = f"✓ Premove {done} of {len(self.mate.premoves)} set." if done else "You set a different premove."
+        shown = self.mate_arrows is not None
         for controls in (self.controls, self.overlay.controls):
-            controls.set_mate(self.mate, self.show_premoves, note)
+            controls.set_mate(self.mate, shown, note)
+        self.overlay.set_mate_only(shown)
         self._apply_visibility()
 
     def _next_move_number(self) -> int:
@@ -1503,8 +1528,8 @@ class ScreenPracticePage(QWidget):
     # ------------------------------------------------------------ arrows + panels
     def _update_arrows(self) -> None:
         insight = self.insight
-        if self.show_premoves and self.mate is not None:
-            self._set_arrows([] if self.overlays_hidden else plan_arrows(self.mate, self._premoves_followed()))
+        if self.mate_arrows is not None:
+            self._set_arrows([] if self.overlays_hidden else self.mate_arrows)
             return
         show = (self.settings.show_arrows and insight is not None and not self.overlays_hidden
                 and (insight.turn == self.color or self.settings.arrows_on_opponent_turn))
@@ -1587,6 +1612,7 @@ class ScreenPracticePage(QWidget):
         if self.hotkey is not None:
             self.hotkey.stop()
             self.hotkey = None
+        self._mate_budget[0] = 0
         self._drop_engine()
         self._drop_maia()
         self._set_arrows([])

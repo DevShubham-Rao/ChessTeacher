@@ -1,8 +1,8 @@
-"""Forced mates as a plan you can premove (Qt-free).
+"""Checkmates you can premove with 100% certainty (Qt-free).
 
-A premove is entered before the opponent replies, so it is only safe when it works whatever
-they play. ``mate_plan`` turns the engine's mating line into the move to play now plus the
-premoves after it, and checks each premove against every legal reply.
+A premove is entered before the opponent replies, so a plan only counts when the same moves,
+in the same order, are legal and end in mate against every possible reply. Any such plan is
+shown, even when it isn't the engine's favourite mate.
 """
 from __future__ import annotations
 
@@ -16,156 +16,196 @@ from engine.types import Line
 PREMOVE = "premove"
 PREMOVE_COLOR = "#c56bff"
 COLORS[PREMOVE] = PREMOVE_COLOR
-NODE_BUDGET = 4000                   # positions looked at to prove a premove safe
-
-
-@dataclass(frozen=True)
-class Step:
-    move: chess.Move
-    san: str
-    sure: bool                       # works against every reply
-    expects: chess.Move              # the reply the engine expects before it
-    expects_san: str
+# shortcut: mates longer than MAX_MOVES, or needing more than NODE_BUDGET positions (a few
+# seconds), are not found; raise both if longer premove chains are wanted.
+MAX_MOVES = 5
+NODE_BUDGET = 20_000
 
 
 @dataclass(frozen=True)
 class MatePlan:
-    mate_in: int                     # your moves until mate
-    play: chess.Move | None          # your move right now (None while the opponent is to move)
-    play_san: str
-    steps: tuple[Step, ...]          # premoves after it, in order
+    """Your moves until mate. The first is played now if it is your turn; the rest are premoves."""
+    moves: tuple[chess.Move, ...]
+    sans: tuple[str, ...]
+    your_turn: bool
 
     @property
-    def sure(self) -> int:
-        return sum(s.sure for s in self.steps)
+    def mate_in(self) -> int:
+        return len(self.moves)
+
+    @property
+    def play(self) -> chess.Move | None:
+        return self.moves[0] if self.your_turn else None
+
+    @property
+    def premoves(self) -> tuple[chess.Move, ...]:
+        return self.moves[1:] if self.your_turn else self.moves
 
     def describe(self) -> str:
-        parts = [f"Play {self.play_san} now."] if self.play else []
-        safe = [s.san for s in self.steps if s.sure]
-        if safe:
-            parts.append(f"Premove {', then '.join(safe)}: works against every reply.")
-        elif self.steps:
-            s = self.steps[0]
-            parts.append(f"Next would be {s.san}, but only if they play {s.expects_san}. "
-                         "Not safe to premove: wait for their move.")
-        elif self.mate_in > 1 or not self.play:
-            parts.append("Nothing safe to premove yet: wait for their move.")
+        premoves = self.sans[1:] if self.your_turn else self.sans
+        parts = [f"Play {self.sans[0]} now."] if self.your_turn else []
+        if premoves:
+            parts.append(f"Premove {', then '.join(premoves)}. It's mate whatever they play.")
         return " ".join(parts)
 
 
-def _always_mates(board: chess.Board, chain: list[chess.Move], budget: list[int]) -> bool:
-    """Opponent to move: do these premoves, played one after another, mate against every reply?"""
-    if not chain:
+class _TooHard(Exception):
+    pass
+
+
+class _Stalemate(Exception):
+    pass
+
+
+def _replies(positions, budget: list[int]):
+    """Every position the opponent can reach, one at a time, so dead ends stop early."""
+    seen = set()
+    for board in positions:
+        stuck = True
+        for reply in board.legal_moves:
+            stuck = False
+            _spend(budget)
+            after = board.copy(stack=False)
+            after.push(reply)
+            key = after._transposition_key()
+            if key not in seen:
+                seen.add(key)
+                yield after
+        if stuck:
+            raise _Stalemate
+
+
+def _spend(budget: list[int]) -> None:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise _TooHard
+
+
+def _is_mate(board: chess.Board, move: chess.Move, budget: list[int]) -> bool:
+    if not board.gives_check(move):
         return False
-    replies = list(board.legal_moves)
-    if not replies:
-        return False                                          # stalemate
-    for reply in replies:
-        budget[0] -= 1
-        if budget[0] < 0:
-            return False
-        board.push(reply)
-        ok = board.is_legal(chain[0])
-        if ok:
-            board.push(chain[0])
-            ok = board.is_checkmate() or _always_mates(board, chain[1:], budget)
-            board.pop()
-        board.pop()
-        if not ok:
-            return False
-    return True
+    _spend(budget)
+    board.push(move)
+    mate = board.is_checkmate()
+    board.pop()
+    return mate
 
 
-def _mate_against_all(board: chess.Board) -> chess.Move | None:
-    """One move that is checkmate after every legal reply, if there is one."""
-    common: set[chess.Move] | None = None
-    for reply in board.legal_moves:
-        board.push(reply)
-        candidates = list(board.legal_moves) if common is None else [m for m in common if board.is_legal(m)]
-        mates = set()
-        for move in candidates:
-            board.push(move)
-            if board.is_checkmate():
-                mates.add(move)
-            board.pop()
-        board.pop()
-        common = mates
-        if not common:
-            return None
-    return min(common, key=chess.Move.uci) if common else None
+def _play(positions: list[chess.Board], move: chess.Move, budget: list[int]):
+    """The positions after ``move`` that aren't checkmate yet."""
+    for board in positions:
+        _spend(budget)
+        after = board.copy(stack=False)
+        after.push(move)
+        if not after.is_checkmate():
+            yield after
 
 
-def _steps(board: chess.Board, pv: list[chess.Move]) -> tuple[Step, ...]:
-    """Premoves from a position where the opponent is to move; pv starts with their reply."""
-    board = board.copy(stack=False)
-    steps: list[Step] = []
+def _premoves(positions, depth: int, budget: list[int]) -> list[chess.Move] | None:
+    """Opponent to move in every one of ``positions``: up to ``depth`` premoves, the same ones
+    whatever they reply, that always end in mate. ``positions`` is never empty."""
+    reached: list[chess.Board] = []
+    common: list[chess.Move] | None = None
+    try:
+        for board in _replies(positions, budget):
+            if depth == 1:
+                common = [m for m in (board.legal_moves if common is None else common)
+                          if (common is None or board.is_legal(m)) and _is_mate(board, m, budget)]
+            else:
+                common = (list(board.legal_moves) if common is None else
+                          [m for m in common if board.is_legal(m)])
+                reached.append(board)
+            if not common:
+                return None
+    except _Stalemate:
+        return None
+    if not common:
+        return None
+    if depth == 1:
+        return [min(common, key=chess.Move.uci)]
+    common.sort(key=lambda m: (not reached[0].gives_check(m), m.uci()))
+    for move in common:
+        more = _premoves(_play(reached, move, budget), depth - 1, budget)
+        if more is not None:
+            return [move, *more]
+    return None
 
-    def add(move: chess.Move, reply: chess.Move, sure: bool) -> None:
-        reply_san = board.san(reply)
-        board.push(reply)
-        steps.append(Step(move, board.san(move), sure, reply, reply_san))
+
+def _sans(board: chess.Board, moves: list[chess.Move], your_turn: bool) -> tuple[str, ...]:
+    """Names of the moves along one possible game that lasts to the end."""
+    board, out = board.copy(stack=False), []
+    for i, move in enumerate(moves):
+        if i or not your_turn:
+            for reply in list(board.legal_moves):
+                board.push(reply)
+                board.push(move)
+                early = board.is_checkmate() and i < len(moves) - 1
+                board.pop()
+                if not early:
+                    break
+                board.pop()
+        out.append(board.san(move).rstrip("#") + ("#" if i == len(moves) - 1 else ""))
         board.push(move)
-
-    while len(pv) >= 2 and board.is_legal(pv[0]) and not board.is_game_over():
-        if _always_mates(board, pv[1::2], [NODE_BUDGET]):
-            while len(pv) >= 2:
-                add(pv[1], pv[0], True)
-                pv = pv[2:]
-            break
-        final = _mate_against_all(board)
-        if final is not None:
-            add(final, pv[0], True)
-            break
-        forced = board.legal_moves.count() == 1
-        if not forced and steps:
-            break
-        probe = board.copy(stack=False)
-        probe.push(pv[0])
-        if not probe.is_legal(pv[1]):
-            break
-        add(pv[1], pv[0], forced)
-        if not forced:
-            break
-        pv = pv[2:]
-    return tuple(steps)
+    return tuple(out)
 
 
-def mate_plan(board: chess.Board, line: Line | None, me: chess.Color) -> MatePlan | None:
-    """The plan when ``line`` (the engine's best) is a forced mate for ``me``, else None."""
-    if line is None or not line.mate or not line.pv or not board.is_legal(line.pv[0]):
+def _search(board: chess.Board, first_moves: tuple[chess.Move, ...], your_turn: bool, shortest: int,
+            budget: list[int]) -> MatePlan | None:
+    starts = []
+    for move in first_moves:
+        after = board.copy(stack=False)
+        after.push(move)
+        if after.is_checkmate():
+            return MatePlan((move,), (board.san(move),), True)
+        starts.append((move, after))
+    try:
+        for length in range(shortest, MAX_MOVES + 1):                      # shortest plan first
+            if not your_turn:
+                found = _premoves([board], length, budget)
+                if found:
+                    return MatePlan(tuple(found), _sans(board, found, False), False)
+                continue
+            for move, after in starts if length > 1 else ():
+                more = _premoves([after], length - 1, budget)
+                if more:
+                    return MatePlan((move, *more), _sans(board, [move, *more], True), True)
+    except _TooHard:
+        pass
+    return None
+
+
+def forced_mates(board: chess.Board, lines: tuple[Line, ...], me: chess.Color) -> list[Line]:
+    """The engine's lines that force mate for ``me``. Without one no certain mate exists."""
+    mine = board.turn == me
+    mates = [line for line in lines if line.mate and (line.mate > 0) == mine and board.is_legal(line.move)]
+    if not mine and len(mates) < len(lines):
+        return []
+    return sorted(mates, key=lambda line: abs(line.mate))
+
+
+def mate_plan(board: chess.Board, lines: tuple[Line, ...], me: chess.Color,
+              budget: list[int] | None = None) -> MatePlan | None:
+    """The shortest mate for ``me`` that can be premoved with certainty, starting with any
+    move that forces mate. Slow: run it off the GUI thread; set ``budget[0]`` to 0 to stop it."""
+    mates = forced_mates(board, lines, me)
+    if not mates:
         return None
     mine = board.turn == me
-    if (line.mate > 0) != mine:
-        return None
-    if not mine:
-        return MatePlan(-line.mate, None, "", _steps(board, list(line.pv)))
-    after = board.copy(stack=False)
-    after.push(line.move)
-    return MatePlan(line.mate, line.move, board.san(line.move), _steps(after, list(line.pv[1:])))
+    return _search(board.copy(stack=False), tuple(line.move for line in mates) if mine else (), mine,
+                   abs(mates[0].mate if mine else mates[-1].mate), budget or [NODE_BUDGET])
 
 
 def advance(plan: MatePlan | None, board: chess.Board, move: chess.Move, me: chess.Color) -> MatePlan | None:
-    """The plan after ``move`` was played in ``board``; None when it no longer applies."""
-    if plan is None:
+    """The plan after ``move`` was played in ``board``; None when it ended or was left."""
+    if plan is None or plan.your_turn != (board.turn == me):
         return None
-    if board.turn == me:
-        if move != plan.play or plan.mate_in <= 1:
-            return None
-        return replace(plan, mate_in=plan.mate_in - 1, play=None, play_san="")
-    if plan.play is not None or not plan.steps:
+    if not plan.your_turn:
+        return replace(plan, your_turn=True)
+    if move != plan.moves[0] or len(plan.moves) == 1:
         return None
-    step = plan.steps[0]
-    after = board.copy(stack=False)
-    after.push(move)
-    if not (step.sure or move == step.expects) or not after.is_legal(step.move):
-        return None
-    return replace(plan, play=step.move, play_san=after.san(step.move), steps=plan.steps[1:])
+    return MatePlan(plan.moves[1:], plan.sans[1:], False)
 
 
-def plan_arrows(plan: MatePlan, already_set: int = 0) -> list[Arrow]:
-    """Numbered arrows: your move now, then the premoves ('?' = not safe to premove).
-    Premoves you have already entered are left out."""
-    moves = [(plan.play, True)] if plan.play else []
-    moves += [(s.move, s.sure) for s in plan.steps]
-    return [Arrow(move, PREMOVE_COLOR, PREMOVE, 0.17 if sure else 0.10, f"{i}" if sure else f"{i}?")
-            for i, (move, sure) in enumerate(moves, 1) if i > already_set]
+def plan_arrows(plan: MatePlan) -> list[Arrow]:
+    """Numbered arrows in playing order."""
+    return [Arrow(move, PREMOVE_COLOR, PREMOVE, 0.17, str(i)) for i, move in enumerate(plan.moves, 1)]

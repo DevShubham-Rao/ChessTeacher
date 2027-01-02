@@ -385,7 +385,12 @@ def _judgement_html(who: str, j: MoveJudgement | None, why: str, pt: float) -> s
 def _why_html(why, pt: float) -> str:
     if why is None or not why.reasons:
         return ""
-    items = "<br>".join(f"• {html.escape(r)}" for r in why.reasons)
+    bullets = []
+    for reason in why.reasons:                               # the chess term in bold, then the detail
+        term, colon, detail = reason.partition(":")
+        bullets.append(f"• <b>{html.escape(term)}</b>{html.escape(colon + detail)}" if colon else
+                       f"• {html.escape(reason)}")
+    items = "<br>".join(bullets)
     return f"<br><span style='color:#e9edf2; font-size:{pt:.1f}pt'>{items}</span>"
 
 
@@ -439,7 +444,10 @@ def render_panel_html(insight: Insight | None, settings: OverlaySettings, ctx: P
                 f"{_chip(_quality_color(rec.quality), rec.quality.value)}&nbsp; "
                 f"<span style='color:{MUTED}'>{white_pov(rec.line, insight.turn)} · −{rec.win_loss:.1f}% win"
                 f" · accuracy {rec.accuracy:.0f}%</span>")
-        body += _why_html(why(rec), pt)
+        explained = why(rec)
+        if explained is not None and explained.comment:
+            body += f"<br><i style='color:#ffffff; font-size:{pt:.1f}pt'>{html.escape(explained.comment)}</i>"
+        body += _why_html(explained, pt)
         if explain_on:
             body += f"<br><span style='color:{MUTED}; font-size:{small:.1f}pt'>{html.escape(recommendation_text(insight, ctx.my_color))}</span>"
         parts.append(_card(body, COLORS[RECOMMENDED]))
@@ -722,6 +730,12 @@ class MoveOverlay(QWidget):
         layout.addWidget(QSizeGrip(self), 0, Qt.AlignBottom | Qt.AlignRight)
         self.toggle.clicked.connect(self._toggle)
         self.resize(440, 720)
+
+    def set_mate_only(self, on: bool) -> None:
+        """Put everything away except the "Mate in N" pop-up."""
+        for widget in (self.seen, self.timer_bar, self.panel, self.toggle):
+            widget.setVisible(not on)
+        self.layout().setAlignment(self.controls, Qt.AlignTop if on else Qt.Alignment())
 
     def _toggle(self):
         self.hide()

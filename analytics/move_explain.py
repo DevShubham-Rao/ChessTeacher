@@ -5,8 +5,10 @@ threats, defence, development, pawn structure, files) and at the engine's own li
 (does it win material a few moves later? force mate?). The result is a short list
 of reasons plus the line in readable notation, e.g.::
 
-    Bb5  ->  "Pins the knight on c6 to the king", "Develops the bishop"
+    Bb5  ->  "Pin: the knight on c6 is stuck in front of the king", "Logical developing move: ..."
              line 3.Bb5 a6 4.Ba4 Nf6
+
+Every reason starts with the chess term for the idea (see ``analytics.chess_terms``).
 """
 from __future__ import annotations
 
@@ -15,11 +17,9 @@ from functools import lru_cache
 
 import chess
 
+from analytics.chess_terms import NAMES, VALUES, call, meaning, relative_rank, spot
 from engine.types import Line
 
-VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 0}
-NAMES = {chess.PAWN: "pawn", chess.KNIGHT: "knight", chess.BISHOP: "bishop", chess.ROOK: "rook",
-         chess.QUEEN: "queen", chess.KING: "king"}
 CENTER = chess.SquareSet([chess.D4, chess.E4, chess.D5, chess.E5])
 WIDE_CENTER = chess.SquareSet(chess.BB_CENTER) | chess.SquareSet(
     [chess.C3, chess.D3, chess.E3, chess.F3, chess.C4, chess.F4, chess.C5, chess.F5,
@@ -43,6 +43,17 @@ class Explanation:
     @property
     def summary(self) -> str:
         return "; ".join(self.reasons[:2])
+
+    @property
+    def term(self) -> str:
+        """The chess term for the main idea, e.g. "Fork"."""
+        return self.short.partition(":")[0]
+
+    @property
+    def comment(self) -> str:
+        """What a commentator would say about the move, and what the term means."""
+        return " ".join(t for t in (call(self.term), f"{self.term}: {meaning(self.term)}" if meaning(self.term)
+                                    else "") if t)
 
     @property
     def short(self) -> str:
@@ -185,13 +196,18 @@ def _explain_cached(fen: str, line: Line, prev_key) -> Explanation:
     if not pv or pv[0] != move:
         pv = [move]
 
+    # --- named tactics and ideas
+    reasons += spot(board, after, move, pv, line.mate, prev, hanging)
+    named = {text.partition(":")[0] for _w, text in reasons}
+
     # --- forced mate / mate
     if after.is_checkmate():
-        add(MATE, "Checkmate!")
-    elif line.mate is not None and line.mate > 0:
-        add(MATE, f"Forces checkmate in {line.mate}")
+        return Explanation(line.san, (reasons[0][1],), line_text(board, tuple(pv)), MATE)
+    if line.mate is not None and line.mate > 0:
+        add(MATE, f"Forced mate: checkmate in {line.mate}, whatever they play")
     elif line.mate is not None and line.mate < 0:
-        add(QUIET, f"Every move gets mated; this one lasts longest (mate in {-line.mate})")
+        return Explanation(line.san, (f"Losing: this runs into a forced mate in {-line.mate}",),
+                           line_text(board, tuple(pv)), QUIET)
 
     # --- material along the engine line (recaptures measured from before their capture)
     baseline = None
@@ -206,88 +222,112 @@ def _explain_cached(fen: str, line: Line, prev_key) -> Explanation:
     swing = material_swing(board, pv, baseline)
     if captured is not None and recapture:
         add(MATERIAL if swing > 0 else CHECK_W + 1,
-            f"Takes back the {_name(captured.piece_type)} on {chess.square_name(move.to_square)}"
+            f"Recapture: takes back the {_name(captured.piece_type)} on {chess.square_name(move.to_square)}"
             + (f" and comes out {_material_words(swing)} up" if swing > 0 else ""))
     elif swing > 0 and not any(w == MATE for w, _ in reasons):
-        how = (f"takes the {_name(captured.piece_type)} on {chess.square_name(move.to_square)}"
-               if captured is not None else "the engine line")
-        add(MATERIAL, f"Wins {_material_words(swing)} ({how})")
-    elif swing < 0 and line.mate is None and line.cp > -150:
-        add(MATERIAL - 5, f"Gives up {_material_words(-swing)} for activity/attack"
-                          " - the engine says it pays off")
-    elif captured is not None:
-        if captured.piece_type == piece.piece_type or VALUES[captured.piece_type] == VALUES[piece.piece_type]:
-            add(STRUCTURE + 5, f"Trades {_name(piece.piece_type)} for {_name(captured.piece_type)}"
-                                f" on {chess.square_name(move.to_square)}")
+        target = f"{_name(captured.piece_type)} on {chess.square_name(move.to_square)}" if captured else ""
+        if captured is not None and captured.piece_type != chess.PAWN and swing >= VALUES[captured.piece_type] \
+                and not board.attackers(them, move.to_square):
+            add(MATERIAL, f"Free piece: the {target} isn't protected")
         else:
-            add(STRUCTURE + 5, f"Takes the {_name(captured.piece_type)} on {chess.square_name(move.to_square)}"
-                                " (the exchange evens out)")
+            add(CHECK_W + 1, f"Wins material: {_material_words(swing)}"
+                          + (f", starting with the {target}" if captured is not None else " in the engine's line"))
+    elif swing < 0 and _cut_short(board, pv):
+        pass                                                 # the line stops in the middle of a trade
+    elif swing < 0 and "Desperado" not in named and _offered(after, pv, piece.piece_type, captured) \
+            and (line.mate or line.cp >= -30):
+        add(MATERIAL - 1, _sacrifice(board, after, move, captured, swing))
+    elif swing < 0 and line.mate is None and line.cp > -150:
+        add(MATERIAL - 5, f"Material: gives up {_material_words(-swing)} in the engine's line"
+                          + (", with good play for it" if line.cp >= -30 else ""))
+    elif captured is not None:
+        ahead = balance(board, me) >= 2 and piece.piece_type != chess.PAWN
+        if captured.piece_type == piece.piece_type or VALUES[captured.piece_type] == VALUES[piece.piece_type]:
+            pair = (captured.piece_type == chess.BISHOP and piece.piece_type == chess.KNIGHT
+                    and len(after.pieces(chess.BISHOP, me)) == 2 and len(after.pieces(chess.BISHOP, them)) == 1)
+            add(STRUCTURE + 5, f"{'Simplify' if ahead else 'Bishop pair' if pair else 'Trade'}: "
+                               f"{_name(piece.piece_type)} for {_name(captured.piece_type)}"
+                               f" on {chess.square_name(move.to_square)}"
+                               + (" while you're ahead" if ahead else ""))
+        else:
+            add(STRUCTURE + 5, f"Trade: takes the {_name(captured.piece_type)} on "
+                               f"{chess.square_name(move.to_square)}, and it evens out")
 
     # --- getting out of check
     if board.is_check():
-        add(SAVE + 10, "Gets out of check")
+        add(SAVE + 10, "Out of check: " + (
+            "the king steps away" if piece.piece_type == chess.KING else
+            "takes the attacker" if captured is not None else "blocks the check"))
 
     # --- check / fork / attacks created by the moved piece
     if move.promotion:
-        add(MATERIAL - 1, f"Promotes to a {_name(move.promotion)}")
+        add(MATERIAL + 1, "Promotion: the pawn becomes a queen" if move.promotion == chess.QUEEN else
+            f"Underpromotion: the pawn becomes a {_name(move.promotion)}")
     targets, loose_pawns = [], []
     if piece is not None:
         for sq in after.attacks(move.to_square):
             target = after.piece_at(sq)
             if target is None or target.color != them or target.piece_type == chess.KING:
                 continue
-            mover_value = VALUES[move.promotion or piece.piece_type]
+            mover_value = 100 if piece.piece_type == chess.KING else VALUES[move.promotion or piece.piece_type]
             undefended = not after.attackers(them, sq)
             if VALUES[target.piece_type] > mover_value or (undefended and target.piece_type != chess.PAWN):
                 targets.append(sq)
             elif undefended:
                 loose_pawns.append(sq)
-    gives_check = after.is_check() and not after.is_checkmate()
+    gives_check = after.is_check()
     targets.sort(key=lambda s: -VALUES[after.piece_type_at(s)])
-    if gives_check and targets:
-        add(FORK, f"Check, and also hits the {_name(after.piece_type_at(targets[0]))} on "
-                  f"{chess.square_name(targets[0])} (a fork)")
-    elif len(targets) >= 2:
-        a, b = targets[:2]
-        add(FORK, f"Forks the {_name(after.piece_type_at(a))} on {chess.square_name(a)} and the "
-                  f"{_name(after.piece_type_at(b))} on {chess.square_name(b)}")
+    developing = piece.piece_type in (chess.KNIGHT, chess.BISHOP) and relative_rank(move.from_square, me) == 1 \
+        and board.fullmove_number <= 20
+    now_hanging = set(hanging(after, me))
+    safe = move.to_square not in now_hanging                 # a threat by a piece they can just take isn't one
+    checks = move.to_square in after.checkers()
+    where = [f"{_name(after.piece_type_at(t))} on {chess.square_name(t)}" for t in targets[:2]]
+    if checks and targets and safe:
+        royal = after.piece_type_at(targets[0]) == chess.QUEEN
+        add(FORK, f"{'Royal fork' if royal else 'Fork'}: check, and it also hits the {where[0]}")
+    elif len(targets) >= 2 and safe:
+        add(FORK, f"Fork: hits the {where[0]} and the {where[1]} at once")
     elif gives_check:
-        add(CHECK_W, "Gives check")
-    elif targets:
-        t = targets[0]
-        add(ATTACK, f"Attacks the {_name(after.piece_type_at(t))} on {chess.square_name(t)}")
-    elif loose_pawns:
-        add(PIN - 1, f"Attacks the loose pawn on {chess.square_name(loose_pawns[0])}")
+        if not named & {"Double check", "Discovered check"}:
+            add(CHECK_W, "Check: they have to deal with it first")
+    elif targets and safe and "Trapped piece" not in named:
+        if VALUES[after.piece_type_at(targets[0])] > VALUES[piece.piece_type] and not captured:
+            add(ATTACK, f"Tempo: {'develops and ' if developing else ''}hits the {where[0]} at the same time")
+        else:
+            add(ATTACK, f"Attack: goes after the {where[0]}")
+    elif loose_pawns and safe:
+        add(PIN - 1, f"Attack: goes after the loose pawn on {chess.square_name(loose_pawns[0])}")
 
     # --- pins
     for sq, target in after.piece_map().items():
         if target.color == them and target.piece_type not in (chess.KING, chess.PAWN) \
                 and after.is_pinned(them, sq) \
-                and not board.is_pinned(them, sq):
-            add(PIN, f"Pins the {_name(target.piece_type)} on {chess.square_name(sq)} to the king")
+                and not board.is_pinned(them, sq) and (safe or move.to_square not in after.pin(them, sq)):
+            add(PIN, f"Pin: the {_name(target.piece_type)} on {chess.square_name(sq)} is stuck in front of the king")
             break
 
     # --- defence: moving an attacked piece away, or covering one
     was_hanging = hanging(board, me)
-    now_hanging = set(hanging(after, me))
     if move.from_square in was_hanging and move.to_square not in now_hanging and not captured:
-        add(SAVE, f"Moves the attacked {_name(piece.piece_type)} to safety")
+        add(SAVE, f"Retreat: moves the attacked {_name(piece.piece_type)} to safety")
     else:
         for sq in was_hanging:
             if sq != move.from_square and sq not in now_hanging and after.piece_at(sq) is not None:
-                add(DEFEND, f"Defends the {_name(after.piece_type_at(sq))} on {chess.square_name(sq)}")
+                add(DEFEND, f"Defense: protects the {_name(after.piece_type_at(sq))} on {chess.square_name(sq)}")
                 break
 
     # --- opponent threats it stops: squares their pieces wanted
     if piece is not None and piece.piece_type == chess.PAWN and not captured:
         before_cover = board.attacks(move.from_square)
         for sq in after.attacks(move.to_square):
-            if sq in before_cover or after.piece_at(sq) is not None:
+            if sq in before_cover or after.piece_at(sq) is not None or relative_rank(sq, me) > 4 \
+                    or any(board.piece_type_at(s) == chess.PAWN for s in board.attackers(me, sq)):
                 continue
             for attacker in board.attackers(them, sq):
                 kind = board.piece_type_at(attacker)
-                if kind in (chess.KNIGHT, chess.BISHOP, chess.QUEEN) and board.is_legal(chess.Move(attacker, sq)):
-                    add(STRUCTURE + 2, f"Keeps the {_name(kind)} out of {chess.square_name(sq)}")
+                if kind in (chess.KNIGHT, chess.BISHOP, chess.QUEEN) and not board.is_pinned(them, attacker):
+                    add(STRUCTURE + 2, f"Prophylaxis: keeps the {_name(kind)} out of {chess.square_name(sq)}")
                     break
             else:
                 continue
@@ -295,36 +335,45 @@ def _explain_cached(fen: str, line: Line, prev_key) -> Explanation:
 
     # --- structure, development and files
     if board.is_castling(move):
-        add(DEVELOP + 15, "Castles: king to safety, rook into play")
+        add(DEVELOP + 15, "Castling: king to safety, rook into play")
     if piece is not None and piece.piece_type == chess.PAWN:
         if is_passed(after, move.to_square):
             rank = chess.square_rank(move.to_square) + 1 if me == chess.WHITE else 8 - chess.square_rank(move.to_square)
             if rank >= 5:
-                add(STRUCTURE + 10, f"Pushes the passed pawn to {chess.square_name(move.to_square)}")
+                add(STRUCTURE + 10, f"Passed pawn: no enemy pawn can stop it, so keep pushing "
+                                   f"({chess.square_name(move.to_square)})")
         if move.to_square in CENTER and board.fullmove_number <= 20:
-            add(STRUCTURE, "Takes space in the center")
+            add(STRUCTURE, "Center: takes space in the middle")
     if piece is not None and piece.piece_type in (chess.KNIGHT, chess.BISHOP):
         home = 0 if me == chess.WHITE else 7
         if chess.square_rank(move.from_square) == home and board.fullmove_number <= 20:
-            add(DEVELOP, f"Develops the {_name(piece.piece_type)}"
-                         + (" toward the center" if move.to_square in WIDE_CENTER else ""))
+            if "Fianchetto" not in named:
+                add(DEVELOP, f"Logical developing move: gets the {_name(piece.piece_type)} into the game"
+                             + (", aimed at the center" if move.to_square in WIDE_CENTER else ""))
         elif move.to_square in WIDE_CENTER and not captured:
-            add(QUIET + 5, f"Puts the {_name(piece.piece_type)} on a better central square")
+            add(QUIET + 5, f"Centralizing: the {_name(piece.piece_type)} gets a better square in the middle")
     if piece is not None and piece.piece_type == chess.ROOK and not captured:
         file_mask = chess.BB_FILES[chess.square_file(move.to_square)]
         own = board.pieces(chess.PAWN, me) & chess.SquareSet(file_mask)
         theirs = board.pieces(chess.PAWN, them) & chess.SquareSet(file_mask)
         letter = chess.FILE_NAMES[chess.square_file(move.to_square)]
         if not own and not theirs:
-            add(STRUCTURE, f"Puts the rook on the open {letter}-file")
+            add(STRUCTURE, f"Open file: the rook takes the {letter}-file")
         elif not own:
-            add(STRUCTURE - 3, f"Puts the rook on the half-open {letter}-file")
+            add(STRUCTURE - 3, f"Half-open file: the rook presses down the {letter}-file")
     if piece is not None and piece.piece_type == chess.KING and not board.is_castling(move) \
             and not board.is_check() and len(board.piece_map()) <= 12:
-        add(STRUCTURE - 2, "Brings the king toward the action (endgame)")
+        add(STRUCTURE - 2, "King activity: it's an endgame, so the king joins in")
 
     if not reasons:
-        add(QUIET, "Quiet improving move: keeps everything safe and follows the engine's plan")
+        plan = ""
+        if len(pv) > 2:                                      # what the engine wants to play next
+            ahead_board = after.copy(stack=False)
+            ahead_board.push(pv[1])
+            plan = f", with {ahead_board.san(pv[2])} as the next idea"
+        what = ("a small pawn move that keeps things solid" if piece.piece_type == chess.PAWN else
+                f"improves the {_name(piece.piece_type)}'s position")
+        add(QUIET, f"Quiet move: {what}{plan}")
 
     reasons.sort(key=lambda r: -r[0])
     seen, texts = set(), []
@@ -333,6 +382,34 @@ def _explain_cached(fen: str, line: Line, prev_key) -> Explanation:
             seen.add(text)
             texts.append(text)
     return Explanation(line.san, tuple(texts[:3]), line_text(board, tuple(pv)), reasons[0][0])
+
+
+def _cut_short(board: chess.Board, pv: list[chess.Move]) -> bool:
+    """Does the engine's line end on a capture, so the material count isn't settled?"""
+    b = board.copy(stack=False)
+    for move in pv[:-1]:
+        b.push(move)
+    return len(pv) < 12 and b.is_capture(pv[-1])
+
+
+def _offered(after: chess.Board, pv: list[chess.Move], kind: int, captured: chess.Piece | None) -> bool:
+    """Was the moved piece really put up to be taken for less than it is worth?"""
+    return len(pv) > 1 and pv[1].to_square == pv[0].to_square and after.is_capture(pv[1]) \
+        and VALUES[kind] > (VALUES[captured.piece_type] if captured else 0)
+
+
+def _sacrifice(board: chess.Board, after: chess.Board, move: chess.Move, captured: chess.Piece | None,
+               swing: int) -> str:
+    kind, square = board.piece_type_at(move.from_square), chess.square_name(move.to_square)
+    if kind == chess.QUEEN:
+        return f"Queen sacrifice: gives up the queen on {square}, and it works"
+    if kind == chess.BISHOP and move.to_square in (chess.H7, chess.H2) and after.is_check():
+        return f"Greek gift: the bishop on {square} drags the king out"
+    if kind == chess.ROOK and captured is not None and VALUES[captured.piece_type] == 3:
+        return f"Exchange sacrifice: a rook for the {_name(captured.piece_type)} on {square}"
+    if kind == chess.PAWN and board.fullmove_number <= 12:
+        return f"Gambit: offers the pawn on {square} for quick development"
+    return f"Sacrifice: gives up {_material_words(-swing)} on {square}, and the engine likes it"
 
 
 def line_for(board: chess.Board, move: chess.Move, lines) -> Line:

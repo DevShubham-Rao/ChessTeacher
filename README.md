@@ -79,7 +79,9 @@ You can change these while you practice, from the panel next to the board or the
 - **Arrows:** click a color to show or hide that arrow.
 - **Playing style:** 12 styles, such as Greedy attacker, Gambiteer, Positional and Endgame grinder. A style changes what kind of move is recommended. It picks between the moves that players at your Elo really play.
 - **Your Elo:** suggestions are moves that real players of this rating often choose, from 1100 to 1900, with their blunders left out. Your accuracy target limits how much a move may give up. These are Lichess ratings, which usually run higher than Chess.com's. Without Maia, suggestions follow your accuracy target only.
-- **Mate in N:** when you have a forced checkmate, a purple button appears on the panel. Click it to see your moves as numbered purple arrows. A number with a question mark, like `2?`, only works against one reply, so don't premove it.
+- **Mate in N:** a purple button appears when you can premove a checkmate that works against every possible reply, even if a faster mate exists. Click it to hide everything else and see your moves as numbered purple arrows. They stay until you click again, play a different move or start a new game. It looks for mates of up to 5 moves and can miss very complicated ones.
+- **Why this move:** each suggestion is explained with real chess terms, such as fork, skewer, luft, outpost, zugzwang or intermezzo, and what the term means.
+- **Time to spend:** based on how long real players took in 4,900 rated Lichess games, for your time control, Elo, move number and kind of position. Critical moves get extra time. It's a typical time, not a rule.
 - **Premoves:** if you enter a premove while the other side is still thinking, the app sees it, keeps the real position and waits for the reply.
 - **Openings:** pick one for White, one for Black against 1.e4, and one for Black against 1.d4 and other first moves. The app recommends its moves until your opponent leaves the lines it knows.
 - **Reset board:** if the position is wrong, this reads the board again. **Switch turn** fixes it when only the side to move is wrong.

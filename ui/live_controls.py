@@ -56,7 +56,7 @@ class LiveControls(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(5)
 
-        self.mate_btn = QPushButton()          # pops up when there is a forced mate
+        self.mate_btn = QPushButton()          # pops up when a mate can be premoved for certain
         self.mate_btn.setCursor(Qt.PointingHandCursor)
         self.mate_btn.setStyleSheet(
             f"QPushButton{{background:{PREMOVE_COLOR}; color:#101410; border:0; border-radius:6px;"
@@ -69,6 +69,11 @@ class LiveControls(QWidget):
                                      f" border-left:4px solid {PREMOVE_COLOR}")
         layout.addWidget(self.mate_btn)
         layout.addWidget(self.mate_text)
+        self.rest = QWidget()                  # everything but the pop-up
+        layout.addWidget(self.rest)
+        layout = QVBoxLayout(self.rest)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(5)
         self.set_mate(None, False)
 
         grid = QGridLayout()
@@ -137,12 +142,13 @@ class LiveControls(QWidget):
         self.labels[name], self.combos[name] = label, combo
 
     def set_mate(self, plan: MatePlan | None, shown: bool, note: str = "") -> None:
-        """Pop up "Mate in N"; ``shown`` = its arrows and steps are switched on."""
-        self.mate_btn.setVisible(plan is not None)
-        self.mate_text.setVisible(plan is not None and shown)
-        if plan is not None:
-            self.mate_btn.setText(f"♛ Mate in {plan.mate_in}  ·  {'hide' if shown else 'show'} premoves")
-            self.mate_text.setText(" ".join(t for t in (note, plan.describe()) if t))
+        """Pop up "Mate in N"; ``shown`` = its arrows are on and the rest of the panel is put away."""
+        self.mate_btn.setVisible(plan is not None or shown)
+        self.mate_text.setVisible(shown)
+        self.rest.setVisible(not (shown and self.compact))
+        title = f"♛ Mate in {plan.mate_in}" if plan is not None else "♛ Checkmate!"
+        self.mate_btn.setText(f"{title}  ·  {'click to go back' if shown else 'show me'}")
+        self.mate_text.setText(" ".join(t for t in (note, plan.describe() if plan else "") if t))
 
     def set_state(self, s: OverlaySettings, color: chess.Color, elo: int) -> None:
         """Show the current settings (signals only fire for clicks, so this never echoes)."""

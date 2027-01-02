@@ -4,7 +4,7 @@ import pytest
 
 from analytics.move_explain import recommendation_text
 from analytics.position_track import find_premoves, placement, resolve_premoves
-from analytics.premove import PREMOVE, PREMOVE_COLOR, advance, mate_plan, plan_arrows
+from analytics.premove import PREMOVE, PREMOVE_COLOR, MatePlan, advance, mate_plan, plan_arrows
 from analytics.screen_insight import build_insight
 from analytics.style import get_style, human_limit, pick_human
 from core.settings import OverlaySettings, SessionConfig, SettingsStore
@@ -58,28 +58,57 @@ def test_style_chooses_only_between_moves_people_really_play():
 
 
 # ------------------------------------------------------------------ mate plans
-def test_rook_ladder_premove_is_proven_safe_from_both_turns():
-    result = mate_result(LADDER, "b1b7 h8g8 a2a8", 2)
-    plan = mate_plan(LADDER, result.best, chess.WHITE)
-    assert (plan.mate_in, plan.play_san, [s.san for s in plan.steps], plan.sure) == (2, "Rb7", ["Ra8#"], 1)
+def always_mates(board, moves, mine):
+    """Independent proof: play every reply to the end."""
+    if mine:
+        board = board.copy(stack=False)
+        board.push(moves[0])
+        moves = moves[1:]
+    if board.is_checkmate():
+        return True
+    replies = list(board.legal_moves)
+    if not moves or not replies:
+        return False
+    for reply in replies:
+        after = board.copy(stack=False)
+        after.push(reply)
+        if not after.is_legal(moves[0]) or not always_mates(after, moves, True):
+            return False
+    return True
+
+
+def test_rook_ladder_premove_is_proven_from_both_turns():
+    lines = mate_result(LADDER, "b1b7 h8g8 a2a8", 2).lines
+    plan = mate_plan(LADDER, lines, chess.WHITE)
+    assert (plan.mate_in, plan.sans, plan.your_turn) == (2, ("Rb7", "Ra8#"), True)
+    assert always_mates(LADDER, plan.moves, True)
     assert [(a.label, a.color, a.kind) for a in plan_arrows(plan)] == [
         ("1", PREMOVE_COLOR, PREMOVE), ("2", PREMOVE_COLOR, PREMOVE)]
-    assert mate_plan(LADDER, result.best, chess.BLACK) is None          # their mate is not your plan
+    assert mate_plan(LADDER, lines, chess.BLACK) is None               # their mate is not your plan
     after = advance(plan, LADDER, M("b1b7"), chess.WHITE)
-    assert after.mate_in == 1 and after.play is None and len(plan_arrows(after)) == 1
-    assert plan_arrows(after, already_set=1) == []
+    assert after == MatePlan((M("a2a8"),), ("Ra8#",), False)
     board = LADDER.copy()
     board.push_uci("b1b7")
     final = advance(after, board, M("h8g8"), chess.WHITE)
-    assert final.play_san == "Ra8#" and not final.steps
+    assert final.play == M("a2a8") and not final.premoves
     assert advance(plan, LADDER, M("g1f2"), chess.WHITE) is None
 
 
-def test_premove_that_depends_on_the_reply_is_marked_unsafe():
-    board = chess.Board("8/8/3k4/8/8/8/8/K5QQ w - - 0 1")
-    plan = mate_plan(board, mate_result(board, "h1e4 d6c7 e4e7 c7c6 g1c5", 3).best, chess.WHITE)
-    assert plan.sure == 0 and plan_arrows(plan)[1].label.endswith("?")
-    assert "Not safe to premove" in plan.describe()
+def test_mate_that_needs_the_right_reply_is_not_offered():
+    board = chess.Board("r1b1kb1r/pppp1ppp/5q2/4n3/3KP3/2N3PN/PPP4P/R1BQ1B1R b kq - 0 1")
+    lines = mate_result(board, "f8c5 d4c5 f6b6 c5d5 b6d6", 3).lines
+    assert mate_plan(board, lines, chess.BLACK) is None
+    assert mate_plan(board, lines, chess.BLACK, [0]) is None           # a stopped search just gives up
+
+
+def test_certain_mate_is_found_even_if_it_is_not_the_best_mate():
+    """The engine mates in 2 more moves here but must see the reply; a mate in 3 can be premoved."""
+    board = chess.Board("8/8/3k4/8/4Q3/8/8/K5Q1 b - - 1 1")
+    lines = [Line(i, m, board.san(m), None, -2, (m,), "", 20) for i, m in enumerate(board.legal_moves, 1)]
+    plan = mate_plan(board, tuple(lines), chess.WHITE)
+    assert plan is not None and plan.mate_in == 3 and always_mates(board, plan.moves, False)
+    escapes = [*lines, Line(9, lines[0].move, "x", 0, None, (lines[0].move,), "", 20)]
+    assert mate_plan(board, tuple(escapes), chess.WHITE) is None        # one line isn't mate: nothing is certain
 
 
 # ------------------------------------------------------------------ reading premoves
@@ -138,37 +167,54 @@ def scan(p, board, premoves=()):
     p._scan()
 
 
-def test_mate_popup_arrows_and_premove_scanning(page):  # noqa: F811
+def ladder_page(page):
     p = page(LADDER)
     p.insight = p._build_insight(p.board, mate_result(p.board, "b1b7 h8g8 a2a8", 2, [("g1f2", 900)]))
+    assert wait_until(lambda: p.mate is not None, timeout=5)           # found on its own thread
     p._update_arrows()
-    controls = p.overlay.controls
+    return p
+
+
+def test_mate_popup_hides_the_rest_and_arrows_stay_until_clicked_again(page):  # noqa: F811
+    p = ladder_page(page)
+    panel, controls = p.overlay, p.overlay.controls
+    rest = (panel.seen, panel.timer_bar, panel.panel, panel.toggle, controls.rest)
     assert not controls.mate_btn.isHidden() and "Mate in 2" in controls.mate_btn.text()
-    assert not any(a.kind == PREMOVE for a in p.arrows)
+    assert not any(a.kind == PREMOVE for a in p.arrows) and not any(w.isHidden() for w in rest)
     controls.mate_btn.click()
-    assert [(a.move.uci(), a.color) for a in p.arrows] == [("b1b7", PREMOVE_COLOR), ("a2a8", PREMOVE_COLOR)]
-    assert "Ra8#" in p.controls.mate_text.text()
+    both = [("b1b7", PREMOVE_COLOR), ("a2a8", PREMOVE_COLOR)]
+    shown = lambda: [(a.move.uci(), a.color) for a in p.arrows]        # noqa: E731
+    assert shown() == both and all(w.isHidden() for w in rest)
+    assert "Ra8#" in controls.mate_text.text()
 
     real = LADDER.copy()
     real.push_uci("b1b7")
     scan(p, real)
-    assert p.board.fen() == real.fen() and "Mate in 1" in controls.mate_btn.text()
-    assert [a.move.uci() for a in p.arrows] == ["a2a8"]
-
+    assert p.board.fen() == real.fen() and "Mate in 1" in controls.mate_btn.text() and shown() == both
     for _ in range(3):                                                # premove waits: the real board stays
         scan(p, real, [M("a2a8")])
-        assert p.board.fen() == real.fen() and p.premoves == [M("a2a8")]
-    assert p.seen.headline == "✓ Premove seen" and p.arrows == []
-    assert "Premove 1 of 1 set" in controls.mate_text.text()
-
+        assert p.board.fen() == real.fen() and p.premoves == [M("a2a8")] and shown() == both
+    assert p.seen.headline == "✓ Premove seen" and "Premove 1 of 1 set" in controls.mate_text.text()
     scan(p, real)                                                     # taken back
-    assert p.premoves == [] and p.board.fen() == real.fen()
+    assert p.premoves == [] and p.board.fen() == real.fen() and shown() == both
     scan(p, real, [M("a2a8")])
     real.push_uci("h8g8")
     real.push_uci("a2a8")
     scan(p, real)                                                     # reply and premove in one go
     assert p.board.fen() == real.fen() and p.board.is_checkmate() and p.premoves == []
-    assert [m.uci() for m in p.board.move_stack[-3:]] == ["b1b7", "h8g8", "a2a8"]
+    assert "Checkmate" in controls.mate_btn.text() and shown() == both
+    controls.mate_btn.click()                                         # back to normal
+    assert controls.mate_btn.isHidden() and not any(w.isHidden() for w in rest)
+    assert not any(a.kind == PREMOVE for a in p.arrows)
+
+
+def test_leaving_the_plan_switches_the_arrows_off(page):  # noqa: F811
+    p = ladder_page(page)
+    p.overlay.controls.mate_btn.click()
+    real = LADDER.copy()
+    real.push_uci("g1f2")
+    scan(p, real)
+    assert p.mate is None and p.mate_arrows is None and p.overlay.controls.mate_btn.isHidden()
 
 
 def test_cancelled_by_the_opponent_then_followed_normally(page):  # noqa: F811
@@ -184,8 +230,7 @@ def test_cancelled_by_the_opponent_then_followed_normally(page):  # noqa: F811
 
 
 def test_move_and_premove_in_the_same_scan(page):  # noqa: F811
-    p = page(LADDER)
-    p.insight = p._build_insight(p.board, mate_result(p.board, "b1b7 h8g8 a2a8", 2, [("g1f2", 900)]))
+    p = ladder_page(page)
     real = LADDER.copy()
     real.push_uci("b1b7")
     scan(p, real, [M("a2a8")])

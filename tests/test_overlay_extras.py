@@ -22,16 +22,16 @@ def _line(board, ucis, cp=0, mate=None):
 def test_explains_development():
     board = chess.Board(ITALIAN)
     why = explain(board, _line(board, ["b1c3"]))
-    assert why.reasons[0] == "Develops the knight toward the center"
+    assert why.reasons[0] == "Logical developing move: gets the knight into the game, aimed at the center"
     assert why.line_text.startswith("3. Nc3")
 
 
 def test_explains_winning_material_and_mate():
     board = chess.Board("r3k2r/ppp2ppp/2n5/3q4/8/2N5/PPP2PPP/R2QKB1R w KQkq - 0 1")
     why = explain(board, _line(board, ["c3d5"]))
-    assert why.reasons[0].startswith("Wins the queen") and why.strong
+    assert why.reasons[0].startswith("Free piece: the queen") and why.strong
     mate = chess.Board("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1")
-    assert explain(mate, _line(mate, ["a1a8"], mate=1)).reasons[0] == "Checkmate!"
+    assert explain(mate, _line(mate, ["a1a8"], mate=1)).term == "Back-rank mate"
 
 
 def test_a_recapture_is_not_called_winning_a_piece():
@@ -40,15 +40,15 @@ def test_a_recapture_is_not_called_winning_a_piece():
     board = prev.copy()
     board.push(take)
     without = explain(board, _line(board, ["d7c6", "e1g1"]))
-    assert without.reasons[0].startswith("Wins a piece")          # no context: looks like a win
+    assert without.reasons[0].startswith(("Wins material: a piece", "Free piece"))          # no context: looks like a win
     with_prev = explain(board, _line(board, ["d7c6", "e1g1"]), (prev, take))
-    assert with_prev.reasons[0] == "Takes back the bishop on c6"
+    assert with_prev.reasons[0] == "Recapture: takes back the bishop on c6"
 
 
 def test_explains_a_fork():
     fork = chess.Board("4k3/8/8/r3q3/1N6/8/8/7K w - - 0 1")
     why = explain(fork, _line(fork, ["b4c6"]))
-    assert why.reasons[0] == "Forks the queen on e5 and the rook on a5"
+    assert why.reasons[0] == "Fork: hits the queen on e5 and the rook on a5 at once"
 
 
 def test_recommendation_text_compares_with_best():
@@ -87,9 +87,9 @@ def test_panel_shows_why_and_scales_text():
 
     insight = demo_insight(80)
     html = render_panel_html(insight, OverlaySettings(), PanelContext())
-    assert "Develops the knight" in html and "Recommended for your 80%" in html
+    assert "Logical developing move" in html and "Recommended for your 80%" in html
     plain = render_panel_html(insight, OverlaySettings(show_explanations=False), PanelContext())
-    assert "Develops the knight" not in plain
+    assert "Logical developing move" not in plain
     big = render_panel_html(insight, OverlaySettings(text_size="xlarge"), PanelContext())
     assert "26.6pt" in big and "26.6pt" not in html                 # 14pt base x 1.9 headline
 

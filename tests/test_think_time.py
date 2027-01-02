@@ -39,49 +39,62 @@ def test_closedness_ranks_structures():
 def test_recapture_is_a_trade_and_nearly_instant():
     board = chess.Board(RECAPTURE)
     result = _result(board, [("d7c6", 10), ("b7c6", 0), ("g8f6", -300)])
-    p = plan(board, result, 6, RAPID, RAPID.base_ms, 3, chess.Move.from_uci("b5c6"))
+    p = plan(board, result, 6, RAPID, RAPID.base_ms, chess.Move.from_uci("b5c6"))
     assert is_trade(board, chess.Move.from_uci("d7c6"), chess.Move.from_uci("b5c6"))
     assert p.kind is ThinkKind.TRADE
-    assert p.target_ms <= 1500 and p.min_ms == 0 and p.max_ms <= 3500
+    assert p.target_ms <= 6000 and p.min_ms == 0                     # real players: 2-8 s in rapid
 
 
 def test_only_legal_move_is_instant():
     board = chess.Board("7k/8/8/8/8/8/6q1/7K w - - 0 1")          # Kxg2 is forced
-    p = plan(board, _result(board, [("h1g2", 0)]), 6, RAPID, RAPID.base_ms, 30)
+    p = plan(board, _result(board, [("h1g2", 0)]), 6, RAPID, RAPID.base_ms)
     assert p.kind is ThinkKind.FORCED
-    assert p.target_ms <= 1500
+    assert p.target_ms <= 3000 and p.min_ms == 0
 
 
-def test_closed_positions_get_the_most_time():
+def test_closed_positions_get_more_time_than_the_opening():
     opening = chess.Board()
     closed = chess.Board(KID_LOCKED)
-    p_open = plan(opening, _quiet_lines(opening), 6, BLITZ, BLITZ.base_ms, 0)
-    p_closed = plan(closed, _quiet_lines(closed), 6, BLITZ, BLITZ.base_ms, 12)
+    p_open = plan(opening, _quiet_lines(opening), 6, BLITZ, BLITZ.base_ms)
+    p_closed = plan(closed, _quiet_lines(closed), 6, BLITZ, BLITZ.base_ms)
     assert p_open.kind is ThinkKind.OPENING
     assert p_closed.kind is ThinkKind.CLOSED
-    assert p_closed.target_ms > 4 * p_open.target_ms
+    assert p_closed.target_ms > 2 * p_open.target_ms
     assert "Locked pawn structure" in p_closed.reasons[0]
 
 
 def test_range_brackets_the_target_and_respects_the_clock():
     board = chess.Board(KID_LOCKED)
-    p = plan(board, _quiet_lines(board), 6, BLITZ, 20_000, 30)       # 20 s left
+    p = plan(board, _quiet_lines(board), 6, BLITZ, 20_000)       # 20 s left
     assert p.min_ms <= p.target_ms <= p.max_ms
     assert p.max_ms <= 5_000                                           # never > 25% of the clock
-    untimed = plan(board, _quiet_lines(board), 6, TimeControl(untimed=True), None, 30)
+    untimed = plan(board, _quiet_lines(board), 6, TimeControl(untimed=True), None)
     assert untimed.target_ms > p.target_ms
 
 
 def test_longer_time_controls_scale_the_budget():
     board = chess.Board(FRENCH_LOCKED)
-    blitz = plan(board, _quiet_lines(board), 6, BLITZ, BLITZ.base_ms, 7)
-    rapid = plan(board, _quiet_lines(board), 6, RAPID, RAPID.base_ms, 7)
-    assert rapid.target_ms > 2.5 * blitz.target_ms
+    blitz = plan(board, _quiet_lines(board), 6, BLITZ, BLITZ.base_ms)
+    rapid = plan(board, _quiet_lines(board), 6, RAPID, RAPID.base_ms)
+    assert 1.5 * blitz.target_ms < rapid.target_ms < 4 * blitz.target_ms
+
+
+def test_times_match_real_players():
+    """Median seconds measured on Lichess games: 10+0, 1500, a normal and a critical middlegame move."""
+    from analytics.think_time import typical_ms
+
+    ten = TimeControl(10, 0)
+    normal = typical_ms(ten, 400_000, 18, 33, 1500, ThinkKind.NORMAL)
+    critical = typical_ms(ten, 400_000, 18, 33, 1500, ThinkKind.CRITICAL)
+    assert 6_000 < normal < 10_000 and normal < critical < 18_000
+    assert typical_ms(ten, 400_000, 2, 30, 1500, ThinkKind.OPENING) < 3_500
+    assert typical_ms(ten, 400_000, 18, 33, 1100, ThinkKind.NORMAL) > normal        # lower rated players take longer
+    assert typical_ms(ten, 10_000, 40, 33, 1500, ThinkKind.CRITICAL) <= 1_200       # almost out of time
 
 
 def test_status_while_thinking():
     board = chess.Board(FRENCH_LOCKED)
-    p = plan(board, _quiet_lines(board), 6, BLITZ, BLITZ.base_ms, 7)
+    p = plan(board, _quiet_lines(board), 6, BLITZ, BLITZ.base_ms)
     assert p.status(0)[0] == "early"
     assert p.status(p.target_ms)[0] == "in_range"
     assert p.status(p.max_ms + 1)[0] == "late"
