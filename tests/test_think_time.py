@@ -79,6 +79,14 @@ def test_longer_time_controls_scale_the_budget():
     assert 1.5 * blitz.target_ms < rapid.target_ms < 4 * blitz.target_ms
 
 
+def test_target_fits_the_clock_with_increment():
+    board = chess.Board("r1bqk2r/ppp2ppp/2n2n2/3pp3/1b1PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq - 0 6")
+    for tc in (TimeControl(3, 2), TimeControl(15, 10)):
+        for left in (1_000, 3_000, 10_000, 40_000):
+            p = plan(board, _quiet_lines(board), 6, tc, left)
+            assert p.min_ms <= p.target_ms <= p.max_ms <= left * 0.25, (tc, left, p)
+
+
 def test_times_match_real_players():
     """Median seconds measured on Lichess games: 10+0, 1500, a normal and a critical middlegame move."""
     from analytics.think_time import typical_ms

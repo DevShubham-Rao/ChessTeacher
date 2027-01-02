@@ -1065,7 +1065,7 @@ class ScreenPracticePage(QWidget):
             if result.final and self._mate_key != key:
                 self._on_mate_found(key, None)
             return
-        asked = (key, frozenset(line.move for line in mates))
+        asked = (key, frozenset((line.move, line.mate) for line in mates))      # a shorter mate: search again
         if self._mate_asked == asked or (self._mate_asked[:1] == (key,) and not result.final):
             return
         self._mate_asked = asked
@@ -1081,8 +1081,8 @@ class ScreenPracticePage(QWidget):
         if plan is None and self._mate_key == key:
             return
         self.mate, self._mate_key = plan, key
-        if self.mate_arrows is not None:         # the position was read again: same mate, or switch off
-            self.mate_arrows = plan_arrows(plan) if plan else None
+        if self.mate_arrows is not None and plan:        # read again; no plan may be a misread: keep the arrows
+            self.mate_arrows = plan_arrows(plan)
         self._show_mate()
 
     def toggle_premoves(self) -> None:
@@ -1102,7 +1102,7 @@ class ScreenPracticePage(QWidget):
             note = f"✓ Premove {done} of {len(self.mate.premoves)} set." if done else "You set a different premove."
         shown = self.mate_arrows is not None
         for controls in (self.controls, self.overlay.controls):
-            controls.set_mate(self.mate, shown, note)
+            controls.set_mate(self.mate, shown, note, self.board is not None and self.board.is_checkmate())
         self.overlay.set_mate_only(shown)
         self._apply_visibility()
 

@@ -1,4 +1,6 @@
 """Suggestions for your rating (Maia), forced mates, and premoves seen on the screen."""
+from dataclasses import replace
+
 import chess
 import pytest
 
@@ -215,6 +217,31 @@ def test_mate_popup_hides_the_rest_and_arrows_stay_until_clicked_again(page):  #
     controls.mate_btn.click()                                         # back to normal
     assert controls.mate_btn.isHidden() and not any(w.isHidden() for w in rest)
     assert not any(a.kind == PREMOVE for a in p.arrows)
+
+
+def test_mate_is_searched_again_when_the_engine_finds_it_is_shorter(page):  # noqa: F811
+    p = page(LADDER)
+    p._drop_engine()                                                  # only the results given here
+    p._drop_mate()
+    first = replace(mate_result(LADDER, "b1b7 h8g8 a2a8", 8), final=False)      # "mate in 8" at low depth
+    p._refresh_mate(p.board, first)
+    assert wait_until(lambda: p._mate_key == position_key(p.board), timeout=5) and p.mate is None
+    p._refresh_mate(p.board, mate_result(LADDER, "b1b7 h8g8 a2a8", 2))
+    assert wait_until(lambda: p.mate is not None, timeout=5)
+
+
+def test_arrows_survive_a_misread_board(page):  # noqa: F811
+    p = ladder_page(page)
+    p.overlay.controls.mate_btn.click()
+    wrong = chess.Board("7k/8/8/8/8/5P2/R7/1R4K1 w - - 0 1")
+    scan(p, wrong)
+    scan(p, wrong)                                                    # settled: the page follows it
+    assert p.board.board_fen() == wrong.board_fen()
+    p._refresh_mate(p.board, mate_result(wrong, "g1f2", None))
+    assert p.mate is None and len(p.mate_arrows) == 2
+    assert "Checkmate" not in p.overlay.controls.mate_btn.text() and not p.overlay.controls.mate_btn.isHidden()
+    p.overlay.controls.mate_btn.click()
+    assert p.mate_arrows is None
 
 
 def test_leaving_the_plan_switches_the_arrows_off(page):  # noqa: F811

@@ -133,7 +133,7 @@ def is_trade(board: chess.Board, best: chess.Move, last_move: chess.Move | None)
 # -------------------------------------------------------------- budget
 def typical_ms(tc: TimeControl, remaining_ms: int | None, move_number: int, legal_moves: int,
                elo: int, kind: ThinkKind) -> float:
-    """What players of this rating typically spend on such a move, at most 12% of the clock left."""
+    """What players of this rating typically spend on such a move, within what the clock allows."""
     clock = UNTIMED_SECONDS if tc.untimed else (tc.base_ms + 40 * tc.increment_ms) / 1000
     log = (BASE + CLOCK * math.log(max(clock, 15)) + RATING * (min(2200, max(800, elo)) - 1500) / 1000
            + EARLY * max(0, 10 - move_number) / 10 + LATE * min(35, max(0, move_number - 25)) / 10
@@ -141,7 +141,9 @@ def typical_ms(tc: TimeControl, remaining_ms: int | None, move_number: int, lega
     target = max(0.5, math.exp(log) - 0.5) * 1000
     if kind in (ThinkKind.SHARP, ThinkKind.CRITICAL):
         target *= WORTH_MORE
-    return target if remaining_ms is None or tc.untimed else min(target, remaining_ms * 0.12 + tc.increment_ms * 0.5)
+    if remaining_ms is None or tc.untimed:
+        return target
+    return min(target, remaining_ms * 0.12 + tc.increment_ms * 0.5, remaining_ms * 0.25)
 
 
 def plan(board: chess.Board, result: AnalysisResult, multipv: int, tc: TimeControl,
@@ -180,7 +182,7 @@ def plan(board: chess.Board, result: AnalysisResult, multipv: int, tc: TimeContr
         min_ms = 0                                       # fine to play these at once
     if remaining_ms is not None and not tc.untimed:
         max_ms = min(max_ms, remaining_ms * 0.25)
-    return ThinkPlan(kind, int(target), int(min_ms), int(max(max_ms, target)), cx, closed,
+    return ThinkPlan(kind, int(target), int(min_ms), int(max_ms), cx, closed,
                      tuple(reasons))
 
 

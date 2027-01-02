@@ -141,12 +141,12 @@ class LiveControls(QWidget):
         grid.addWidget(combo, row, 1)
         self.labels[name], self.combos[name] = label, combo
 
-    def set_mate(self, plan: MatePlan | None, shown: bool, note: str = "") -> None:
+    def set_mate(self, plan: MatePlan | None, shown: bool, note: str = "", mated: bool = False) -> None:
         """Pop up "Mate in N"; ``shown`` = its arrows are on and the rest of the panel is put away."""
         self.mate_btn.setVisible(plan is not None or shown)
         self.mate_text.setVisible(shown)
         self.rest.setVisible(not (shown and self.compact))
-        title = f"♛ Mate in {plan.mate_in}" if plan is not None else "♛ Checkmate!"
+        title = f"♛ Mate in {plan.mate_in}" if plan is not None else "♛ Checkmate!" if mated else "♛ Your mate"
         self.mate_btn.setText(f"{title}  ·  {'click to go back' if shown else 'show me'}")
         self.mate_text.setText(" ".join(t for t in (note, plan.describe() if plan else "") if t))
 
