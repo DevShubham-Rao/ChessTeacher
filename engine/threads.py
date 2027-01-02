@@ -11,6 +11,7 @@ sparring bot thinks at limited strength:
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import random
 import threading
@@ -29,6 +30,11 @@ from engine.types import AnalysisResult, Line, lines_from_infos
 log = logging.getLogger(__name__)
 
 EngineCommand = str | list[str]
+
+# Threads that outlived shutdown(), e.g. an engine slow to start. Qt aborts the whole app if a
+# running QThread is deleted, so keep them and let them end before quitting.
+_unfinished: list[QThread] = []
+atexit.register(lambda: [thread.wait(20_000) for thread in _unfinished])
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,7 @@ class EngineThread(QThread):
             self._cv.notify()
         if self.isRunning() and not self.wait(timeout_ms):
             log.warning("%s did not stop in time", type(self).__name__)
+            _unfinished.append(self)
 
     # ---- worker thread ---------------------------------------------------
     def configure(self, engine: chess.engine.SimpleEngine) -> str:

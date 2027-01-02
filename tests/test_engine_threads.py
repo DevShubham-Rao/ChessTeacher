@@ -1,4 +1,7 @@
 """Engine workers against the fake UCI engine (real processes, real threads)."""
+from pathlib import Path
+import subprocess
+import sys
 import chess
 import pytest
 
@@ -85,3 +88,21 @@ def test_bad_engine_path_reports_failure(qapp, tmp_path):
     assert wait_until(lambda: errors)
     t.shutdown()
     assert "Could not start engine" in errors[0]
+
+
+@pytest.mark.parametrize("then", ["time.sleep(1.5)", "pass"])
+def test_a_thread_that_outlives_shutdown_does_not_crash_the_app(then):
+    """Qt aborts the process when a running QThread is deleted (an engine slow to start)."""
+    code = f"""
+import gc, time
+from PySide6.QtCore import QCoreApplication
+from engine.threads import EngineThread
+app = QCoreApplication([])
+class Slow(EngineThread):
+    def run(self): time.sleep(1)
+t = Slow("x"); t.start(); time.sleep(.2); t.shutdown(20)
+del t; gc.collect()
+{then}
+"""
+    root = Path(__file__).resolve().parent.parent
+    assert subprocess.run([sys.executable, "-c", code], cwd=root, timeout=30).returncode == 0
