@@ -611,7 +611,8 @@ class GameScreen(QWidget):
         remaining = clock.remaining_ms(state.turn) if clock.timed else None
         at_start = clock.remaining_at_turn_start() if clock.timed else None
         # Budget from the clock at turn start, so it doesn't shrink while you think.
-        budget = move_budget_ms(tc, at_start, self._player_moves_played(), cx.level)
+        budget = move_budget_ms(tc, at_start, self._player_moves_played(), cx.level,
+                                launch.config.target_elo)
         elapsed = clock.elapsed_ms()
         self.pacing.set_cue(live_cue(cx, elapsed, budget, tc, remaining))
         self.pacing.set_thinking(elapsed, budget)

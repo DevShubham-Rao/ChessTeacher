@@ -532,7 +532,8 @@ class SessionController(QObject):
             if cx is None:
                 continue
             timing = timings[record.ply]
-            budget = move_budget_ms(tc, timing.remaining_before_ms, moves_played - 1, cx.level)
+            budget = move_budget_ms(tc, timing.remaining_before_ms, moves_played - 1, cx.level,
+                                    self.launch.config.target_elo)
             judgement = self.judgements.get(record.ply)
             verdict = judge_pacing(record.ply, timing.think_ms, budget, cx,
                                    judgement.win_loss if judgement else None, tc,

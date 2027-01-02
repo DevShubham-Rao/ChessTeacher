@@ -111,6 +111,15 @@ def test_certain_mate_is_found_even_if_it_is_not_the_best_mate():
     assert mate_plan(board, tuple(escapes), chess.WHITE) is None        # one line isn't mate: nothing is certain
 
 
+def test_mate_is_named_when_some_replies_end_it_early():
+    """Used to crash: the example game for the move names picked a reply that is mated too soon."""
+    board = chess.Board("8/8/8/2K2q2/8/3q4/2P2k2/8 w - - 0 1")
+    lines = tuple(Line(i, m, board.san(m), None, -2, (m,), "", 20) for i, m in enumerate(board.legal_moves, 1))
+    plan = mate_plan(board, lines, chess.BLACK)
+    assert plan is not None and always_mates(board, plan.moves, False)
+    assert len(plan.sans) == len(plan.moves) and plan.sans[-1].endswith("#")
+
+
 # ------------------------------------------------------------------ reading premoves
 def test_premoves_are_found_cancelled_and_resolved():
     board = LADDER.copy()

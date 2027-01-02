@@ -131,22 +131,22 @@ def _premoves(positions, depth: int, budget: list[int]) -> list[chess.Move] | No
     return None
 
 
-def _sans(board: chess.Board, moves: list[chess.Move], your_turn: bool) -> tuple[str, ...]:
+def _sans(board: chess.Board, moves: tuple[chess.Move, ...], your_turn: bool) -> tuple[str, ...]:
     """Names of the moves along one possible game that lasts to the end."""
-    board, out = board.copy(stack=False), []
-    for i, move in enumerate(moves):
-        if i or not your_turn:
-            for reply in list(board.legal_moves):
-                board.push(reply)
-                board.push(move)
-                early = board.is_checkmate() and i < len(moves) - 1
-                board.pop()
-                if not early:
-                    break
-                board.pop()
-        out.append(board.san(move).rstrip("#") + ("#" if i == len(moves) - 1 else ""))
-        board.push(move)
-    return tuple(out)
+    starts = []
+    for reply in [None] if your_turn else list(board.legal_moves):
+        starts.append(board.copy(stack=False))
+        if reply is not None:
+            starts[-1].push(reply)
+    for before in starts:
+        name = before.san(moves[0])
+        if len(moves) == 1:
+            return (name,)
+        before.push(moves[0])
+        rest = () if before.is_checkmate() else _sans(before, moves[1:], False)
+        if rest:
+            return (name, *rest)
+    return ()                                    # every game on this path ends early
 
 
 def _search(board: chess.Board, first_moves: tuple[chess.Move, ...], your_turn: bool, shortest: int,
@@ -163,12 +163,12 @@ def _search(board: chess.Board, first_moves: tuple[chess.Move, ...], your_turn: 
             if not your_turn:
                 found = _premoves([board], length, budget)
                 if found:
-                    return MatePlan(tuple(found), _sans(board, found, False), False)
+                    return MatePlan(tuple(found), _sans(board, tuple(found), False), False)
                 continue
             for move, after in starts if length > 1 else ():
                 more = _premoves([after], length - 1, budget)
                 if more:
-                    return MatePlan((move, *more), _sans(board, [move, *more], True), True)
+                    return MatePlan((move, *more), _sans(board, (move, *more), True), True)
     except _TooHard:
         pass
     return None
